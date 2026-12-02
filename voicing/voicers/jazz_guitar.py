@@ -11,18 +11,38 @@ from ..candidates import Candidate
 from ..engine import CandidateGenParams
 from ..guitar.library import ExtensionDropTracker, make_shape_library_source
 from ..guitar.model import shape_distance
-from ..guitar.pop_shapes import ALL_SHAPES, SHAPES_BY_KEY
+from ..guitar.pop_shapes import get_shape_library
 from ..policy import VoicerPolicy
 from ..types import resolve_degrees
 
 MAX_FRET = 15
 MAX_FRET_SPAN = 4
 drop_tracker = ExtensionDropTracker()
-_source = make_shape_library_source(ALL_SHAPES, SHAPES_BY_KEY, MAX_FRET, MAX_FRET_SPAN)
+_source = None
+
+
+def _get_source():
+    global _source
+    if _source is None:
+        all_shapes, shapes_by_key = get_shape_library()
+        _source = make_shape_library_source(all_shapes, shapes_by_key, MAX_FRET, MAX_FRET_SPAN)
+    return _source
 
 
 def candidate_source(p: CandidateGenParams) -> list[Candidate]:
-    return _source(p)
+    return _get_source()(p)
+
+
+def __getattr__(name: str):
+    if name == "ALL_SHAPES":
+        all_shapes = get_shape_library()[0]
+        globals()["ALL_SHAPES"] = all_shapes
+        return all_shapes
+    if name == "SHAPES_BY_KEY":
+        shapes_by_key = get_shape_library()[1]
+        globals()["SHAPES_BY_KEY"] = shapes_by_key
+        return shapes_by_key
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def role_penalty(candidate: Candidate, prev, ctx: dict, policy: VoicerPolicy) -> float:

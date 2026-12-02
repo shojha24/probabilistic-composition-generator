@@ -2,5 +2,6 @@
     "java.project.referencedLibraries": [
         "lib/**/*.jar",
         "jfugue-5.0.9.jar"
-    ]
+    ],
+    "cmake.sourceDirectory": "/wsl.localhost/Ubuntu/home/shojha/probabilistic-composition-generator/cpp"
 }

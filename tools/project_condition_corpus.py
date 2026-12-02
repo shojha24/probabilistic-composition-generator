@@ -841,12 +841,24 @@ def build_parser() -> argparse.ArgumentParser:
         default="ffmpeg",
         help="ffmpeg executable or full path used for encoding and mixing.",
     )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "native", "python"),
+        default=None,
+        help="Execution backend (auto, native, python).",
+    )
     return parser
 
 
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    from pcg_backend import backend_override
+    with backend_override(args.backend):
+        _main_impl(args)
+
+
+def _main_impl(args: argparse.Namespace) -> None:
     soundfont = (args.soundfont.strip() or None) if args.soundfont and args.soundfont.strip() else None
     soundfont_dir = (args.soundfont_dir.strip() or None) if args.soundfont_dir and args.soundfont_dir.strip() else None
     soundfonts = [sf.strip() for sf in args.soundfonts if sf.strip()] or None if args.soundfonts else None

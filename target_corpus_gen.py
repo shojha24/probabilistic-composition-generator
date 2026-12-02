@@ -523,11 +523,17 @@ class TargetChordGenerator(ChordGenerator):
         self._target_trie_cache: Dict[Tuple[str, str], Optional[dict]] = {}
         self._dense_trie_cache: Dict[Tuple[str, int], Optional[dict]] = {}
         self._reachable_states_cache: Optional[set] = None
+        self._state_parts: Dict[str, Tuple[str, str]] = {
+            s: tuple(s.rsplit("_", 1)) for s in self.stage1["level0"]["counts"]  # type: ignore[misc]
+        }
+        self._stage1_dist_cache: Dict[Tuple[Optional[str], Optional[str]], Dict[str, float]] = {}
+        self._stage2_dist_cache: Dict[Tuple[str, Optional[str]], Dict[str, float]] = {}
 
     def write_song(
         self,
         path: str,
         events: Optional[List[dict]] = None,
+        cohort: Optional[str] = None,
     ) -> None:
         """Write a target song and preserve its voicer-family metadata."""
         if events is None:
@@ -542,6 +548,8 @@ class TargetChordGenerator(ChordGenerator):
             ),
             "chords": events,
         }
+        if cohort is not None:
+            payload["cohort"] = cohort
         if self.instrument_profile is not None:
             payload["voicer_family"] = self.instrument_profile
         if any(event.get("is_no_chord", event.get("harte") == "N") for event in events):
@@ -665,7 +673,7 @@ class TargetChordGenerator(ChordGenerator):
         }
 
         def target_root_count(state: str) -> int:
-            root, triad = state.rsplit("_", 1)
+            root, triad = self._state_parts.get(state) or state.rsplit("_", 1)
             return quota.triad_target_root_counts.get(triad, {}).get(root, 0)
 
         def state_weight(state: str, root_count: Optional[int] = None) -> float:
@@ -677,32 +685,35 @@ class TargetChordGenerator(ChordGenerator):
                 / (1.0 + root_count)
             )
 
+        l1_counts_all = self.stage1["level1"]["counts"]
         triad_paths = []
-        for target_state in dist1:
-            if target_state.rsplit("_", 1)[1] not in due_triads:
+        for target_state, d1_val in dist1.items():
+            root_t, triad_t = self._state_parts.get(target_state) or target_state.rsplit("_", 1)
+            if triad_t not in due_triads:
                 continue
-            root_count = target_root_count(target_state)
-            direct_weight = state_weight(target_state, root_count)
-            if target_state in local_counts and direct_weight > 0:
-                triad_paths.append(
-                    (target_state, None, target_state, root_count, direct_weight)
-                )
+            root_count = quota.triad_target_root_counts.get(triad_t, {}).get(root_t, 0)
+            lc_t = local_counts.get(target_state, 0)
+            if lc_t > 0:
+                direct_weight = d1_val * lc_t / (1.0 + root_count)
+                if direct_weight > 0:
+                    triad_paths.append(
+                        (target_state, None, target_state, root_count, direct_weight)
+                    )
 
             if quota.position + 1 >= quota.total_events:
                 continue
+            denom = 1.0 + root_count
             for bridge, bridge_count in local_counts.items():
                 if bridge == target_state:
                     continue
-                edge_count = self.stage1["level1"]["counts"].get(
-                    bridge, {}
-                ).get(target_state, 0)
+                edge_count = l1_counts_all.get(bridge, {}).get(target_state, 0)
                 if edge_count <= 0:
                     continue
                 bridge_weight = (
                     dist1.get(bridge, 0.0)
                     * bridge_count
                     * edge_count
-                    / (1.0 + root_count)
+                    / denom
                 )
                 if bridge_weight > 0:
                     triad_paths.append(
@@ -926,7 +937,11 @@ class TargetChordGenerator(ChordGenerator):
                     if len(state_hist.prev_states) >= 2
                     else None
                 )
-                dist1 = stage1_distribution(ctx1, ctx2, self.stage1, self.params)
+                s1_key = (ctx1, ctx2)
+                dist1 = self._stage1_dist_cache.get(s1_key)
+                if dist1 is None:
+                    dist1 = stage1_distribution(ctx1, ctx2, self.stage1, self.params)
+                    self._stage1_dist_cache[s1_key] = dist1
                 if not dist1:
                     chosen_state = self._first_state()
                     state_hist.pending_target_state = None
@@ -1021,9 +1036,13 @@ class TargetChordGenerator(ChordGenerator):
                             sustained_inversion = True
 
                 if not sustained_inversion:
-                    dist2 = stage2_distribution(
-                        root_str, state_hist.bass_prev, self.stage2, self.params
-                    )
+                    s2_key = (root_str, state_hist.bass_prev)
+                    dist2 = self._stage2_dist_cache.get(s2_key)
+                    if dist2 is None:
+                        dist2 = stage2_distribution(
+                            root_str, state_hist.bass_prev, self.stage2, self.params
+                        )
+                        self._stage2_dist_cache[s2_key] = dist2
                     bass_str = weighted_choice(dist2, self.rng) if dist2 else "0"
                     bass_interval = int(bass_str)
 
@@ -1515,13 +1534,7 @@ def generate_target_corpus(
                 else:
                     events_to_write = events
                 final_songs.append(events_to_write)
-                generator.write_song(song_path, events_to_write)
-                # Tag cohort in song header
-                with open(song_path, "r", encoding="utf-8") as sf:
-                    song_json = json.load(sf)
-                song_json["cohort"] = cohort_labels[index]
-                with open(song_path, "w", encoding="utf-8") as sf:
-                    json.dump(song_json, sf, indent=2)
+                generator.write_song(song_path, events_to_write, cohort=cohort_labels[index])
         elif slice_inversions:
             for index, events in enumerate(songs):
                 slicing_seed = (
@@ -1637,11 +1650,23 @@ def parse_args():
         default=None,
         help="Parent directory for jazz-labels and pop-rock-labels; defaults to gen/target-*.",
     )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "native", "python"),
+        default=None,
+        help="Execution backend (auto, native, python).",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    from pcg_backend import backend_override
+    with backend_override(args.backend):
+        _main_impl(args)
+
+
+def _main_impl(args: argparse.Namespace) -> None:
     bpm_range = _parse_range(args.random_bpm_range)
     try:
         fixed_tonic: int | str = int(args.tonic)

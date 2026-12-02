@@ -25,6 +25,9 @@ def vl_distance(a: list[int], b: list[int], unmatched_penalty: float = 2.0) -> f
     Symmetric, zero for identical multisets."""
     if not a and not b:
         return 0.0
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        return float(pcg_native.vl_distance(a, b, float(unmatched_penalty)))
     n, m = len(a), len(b)
     size = max(n, m)
     # Pad the smaller side with sentinel "no note" columns/rows that cost

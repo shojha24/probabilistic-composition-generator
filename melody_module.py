@@ -1539,6 +1539,58 @@ def _choose_sequence_beam(
     seed: int,
 ) -> list[MelodyCandidate]:
     tie_rng = child_rng(seed, "melody-tie-break")
+    from pcg_backend import pcg_native, use_native
+    if use_native() and candidate_lists:
+        role_map = {
+            "chord_tone": 0,
+            "extension": 1,
+            "held": 2,
+            "approach": 3,
+            "passing": 4,
+            "neighbor": 5,
+            "enclosure": 6,
+            "suspension": 7,
+            "appoggiatura": 8,
+            "scale_tone": 9,
+            "rest": 10,
+        }
+        metric_map = {"strong": 0, "medium": 1, "weak": 2, "offbeat": 3}
+        py_cands = [
+            [
+                (
+                    -1 if c.midi is None else int(c.midi),
+                    float(c.weight),
+                    role_map.get(c.role, 10),
+                    metric_map.get(c.metric_strength, 0),
+                    -1 if c.resolution_target is None else int(c.resolution_target),
+                )
+                for c in cands
+            ]
+            for cands in candidate_lists
+        ]
+        scale_masks = []
+        for ctx in contexts:
+            mask = 0
+            if ctx is not None and ctx.scale_pcs:
+                for pc in ctx.scale_pcs:
+                    mask |= 1 << (int(pc) % 12)
+            scale_masks.append(mask)
+        chosen_indices = pcg_native.choose_sequence_beam(
+            py_cands,
+            scale_masks,
+            int(profile.hard_min),
+            int(profile.hard_max),
+            int(profile.tessitura_min),
+            int(profile.tessitura_max),
+            int(profile.max_leap_semitones),
+            int(config.beam_width),
+            float(config.stepwise_bonus),
+            float(config.repeat_penalty),
+            list(tie_rng.getstate()[1]),
+        )
+        if not chosen_indices:
+            return []
+        return [cands[idx] for cands, idx in zip(candidate_lists, chosen_indices)]
     states = [_BeamState([], 0.0, None)]
     for index, candidates in enumerate(candidate_lists):
         expanded: list[tuple[float, float, _BeamState, MelodyCandidate]] = []

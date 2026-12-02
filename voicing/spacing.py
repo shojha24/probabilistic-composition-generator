@@ -49,6 +49,9 @@ def low_interval_limit_ok(midi: list[int]) -> bool:
     """Hard: no interval smaller than a perfect 5th (7 semitones) below
     MIDI 48, and no interval smaller than a major 3rd (4 semitones) below
     MIDI 55."""
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        return bool(pcg_native.low_interval_limit_ok(midi))
     s = sorted(midi)
     for i in range(len(s) - 1):
         for j in range(i + 1, len(s)):
@@ -67,6 +70,9 @@ def semitone_cluster_ok(midi: list[int], min_gap: int = 13) -> bool:
     unless the voicer explicitly permits clusters (jazz synth's controlled
     exemption is applied by the caller before invoking this with a lower
     min_gap, or by pre-filtering exempted pairs out of `midi`)."""
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        return bool(pcg_native.semitone_cluster_ok(midi, int(min_gap)))
     s = sorted(midi)
     for i in range(len(s)):
         for j in range(i + 1, len(s)):
@@ -85,6 +91,9 @@ def spacing_penalty(midi: list[int], max_close_pairs: int = 2) -> float:
     """§7.3 soft component: penalize gaps > 12 between adjacent inner
     voices; penalize more than `max_close_pairs` intervals of <= 2
     semitones."""
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        return float(pcg_native.spacing_penalty(midi, int(max_close_pairs)))
     s = sorted(midi)
     penalty = 0.0
     close_pairs = 0

@@ -20,6 +20,11 @@ shapes); `frets`/`degrees` tuples are always given low-to-high across all
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import pickle
+from pathlib import Path
+
 from .model import Shape
 from .derive import ROOT_STRING_LAYOUT, derive_shape
 
@@ -270,14 +275,11 @@ _EXTENDED_CHORD_TYPES_11_13 = [
     ("major", "7", "9", "#11", "N"),
 ]
 
-_DERIVED_SHAPES = []
-
-
-def _append_derived_variants(chord_type, root_string, shape_id, **kwargs):
+def _append_derived_variants(derived_shapes, chord_type, root_string, shape_id, **kwargs):
     res = derive_shape(chord_type, root_string, shape_id, **kwargs)
     if res is not None:
         shape, _dropped = res
-        _DERIVED_SHAPES.append(shape)
+        derived_shapes.append(shape)
     for retained_root_string in ROOT_STRING_LAYOUT[root_string][1:]:
         alternate = derive_shape(
             chord_type, root_string,
@@ -287,17 +289,17 @@ def _append_derived_variants(chord_type, root_string, shape_id, **kwargs):
         )
         if alternate is not None:
             shape, _dropped = alternate
-            _DERIVED_SHAPES.append(shape)
+            derived_shapes.append(shape)
 
 
-def _derive_all(chord_types, root_strings):
+def _derive_all(derived_shapes, chord_types, root_strings):
     for ct in chord_types:
         for rs in root_strings:
             shape_id = f"derived-{ct}-{rs}"
-            _append_derived_variants(ct, rs, shape_id)
+            _append_derived_variants(derived_shapes, ct, rs, shape_id)
 
 
-def _derive_thin_variants(chord_types, root_strings):
+def _derive_thin_variants(derived_shapes, chord_types, root_strings):
     """A dense 9/11/13-role chord's fullest-role shape at a given anchor
     can be the *only* shape offered there even when a deliberately
     rootless/no-5th "thin" voicing (standard jazz/pop-guitar comping
@@ -312,43 +314,8 @@ def _derive_thin_variants(chord_types, root_strings):
         for rs in root_strings:
             shape_id = f"derived-{ct}-{rs}-thin"
             _append_derived_variants(
-                ct, rs, shape_id, initial_dropped=("root", "5th")
+                derived_shapes, ct, rs, shape_id, initial_dropped=("root", "5th")
             )
-
-
-# >=3 shapes each for the 9th family (E, A, D roots).
-_derive_all(_EXTENDED_CHORD_TYPES_9, (6, 5, 4))
-# >=2 shapes each for 11/13 (E, A, D roots) -- D was originally omitted
-# ("E, A roots" only), but for these dense 6-7-role chord types the D
-# anchor's *moderate* shift (vs. E's small shift landing too low for the
-# low-interval-limit check, or A's large shift overflowing max_fret) is
-# sometimes the only register-and-fret-feasible option for a given real
-# chord root -- see e.g. G:7(9,11,13), which only the D-anchored
-# (root_string=4) shape can realize within [0, max_fret] and above the
-# low-interval-limit at once. Keeping only 2 anchors was a real coverage
-# gap, not a deliberate restriction.
-_derive_all(_EXTENDED_CHORD_TYPES_11_13, (6, 5, 4))
-_derive_thin_variants(_EXTENDED_CHORD_TYPES_11_13, (6, 5, 4))
-
-# ---------------------------------------------------------------------------
-# Completeness backstop: derive a plain shape (root_string 6/5/4) for every
-# (triad, seventh) pair not already covered by a hand-authored shape above,
-# so spec 02 §9.3's completeness test can never fail on a hand-authored gap.
-# ---------------------------------------------------------------------------
-_ALL_TRIADS = ("major", "minor", "diminished", "augmented", "sus4", "sus2", "5", "1")
-_ALL_SEVENTHS = ("N", "7", "b7", "bb7")
-
-_hand_covered_keys = {(s.chord_types[0][0], s.chord_types[0][1]) for s in _HAND_SHAPES if s.chord_types}
-
-for _triad in _ALL_TRIADS:
-    for _seventh in _ALL_SEVENTHS:
-        if (_triad, _seventh) in _hand_covered_keys:
-            continue
-        _ct = (_triad, _seventh, "N", "N", "N")
-        for _rs in (6, 5, 4):
-            _append_derived_variants(_ct, _rs, f"derived-{_ct}-{_rs}")
-
-ALL_SHAPES = _HAND_SHAPES + _DERIVED_SHAPES
 
 
 def _key_for(shape: Shape):
@@ -360,72 +327,81 @@ def _key_for(shape: Shape):
     return (shape.chord_types[0][0], shape.chord_types[0][1])
 
 
-SHAPES_BY_KEY: dict = {}
-for _s in ALL_SHAPES:
-    _k = _key_for(_s)
-    if _k is None:
-        continue
-    SHAPES_BY_KEY.setdefault(_k, []).append(_s)
-
-SHAPES_BY_KEY = {k: tuple(v) for k, v in SHAPES_BY_KEY.items()}
-
-# ---------------------------------------------------------------------------
-# Full-vocabulary completeness closure (spec 02 §9.3: "for all corpus chord
-# events... at least one shape exists" is a hard, CI-blocking requirement,
-# not the more lenient <2% drop-rate gate of §9.4). Rather than couple this
-# module to specific corpus files at import time, this scans every
-# (triad, seventh, ninth, eleventh, thirteenth) combination the declared
-# token vocabulary (`TRIAD_THIRD_FIFTH`/`EXT_SEMI`) can produce -- a
-# strict superset of anything any corpus can contain -- and, for any
-# combination the omission ladder genuinely cannot reach from the shapes
-# above (typically because the extension is the DCT and the ladder
-# correctly refuses to drop it), derives a dedicated shape for that exact
-# combination and folds it into the same `(triad, seventh)` bucket.
-# ---------------------------------------------------------------------------
-from ..types import ChordEvent as _ChordEvent, resolve_degrees as _resolve_degrees, \
-    TRIAD_THIRD_FIFTH as _TRIAD_THIRD_FIFTH, EXT_SEMI as _EXT_SEMI  # noqa: E402
-from ..dct import compute_dct as _compute_dct  # noqa: E402
-from .library import find_exact_shape_matches as _find_exact_shape_matches  # noqa: E402
-
-_ALL_SEVENTH_TOKENS = ("N",) + tuple(_EXT_SEMI["seventh"].keys())
-_ALL_NINTH_TOKENS = ("N",) + tuple(_EXT_SEMI["ninth"].keys())
-_ALL_ELEVENTH_TOKENS = ("N",) + tuple(_EXT_SEMI["eleventh"].keys())
-_ALL_THIRTEENTH_TOKENS = ("N",) + tuple(_EXT_SEMI["thirteenth"].keys())
+_ALL_TRIADS = ("major", "minor", "diminished", "augmented", "sus4", "sus2", "5", "1")
+_ALL_SEVENTHS = ("N", "7", "b7", "bb7")
 
 
-def _close_completeness_gaps():
+def _build_shape_library() -> tuple[list[Shape], dict]:
+    from ..types import (
+        ChordEvent as _ChordEvent,
+        resolve_degrees as _resolve_degrees,
+        TRIAD_THIRD_FIFTH as _TRIAD_THIRD_FIFTH,
+        EXT_SEMI as _EXT_SEMI,
+    )
+    from ..dct import compute_dct as _compute_dct
+    from .library import find_exact_shape_matches as _find_exact_shape_matches
+
+    derived_shapes: list[Shape] = []
+
+    # >=3 shapes each for the 9th family (E, A, D roots).
+    _derive_all(derived_shapes, _EXTENDED_CHORD_TYPES_9, (6, 5, 4))
+    # >=2 shapes each for 11/13 (E, A, D roots).
+    _derive_all(derived_shapes, _EXTENDED_CHORD_TYPES_11_13, (6, 5, 4))
+    _derive_thin_variants(derived_shapes, _EXTENDED_CHORD_TYPES_11_13, (6, 5, 4))
+
+    # Completeness backstop: derive a plain shape (root_string 6/5/4) for every
+    # (triad, seventh) pair not already covered by a hand-authored shape above,
+    # so spec 02 §9.3's completeness test can never fail on a hand-authored gap.
+    hand_covered_keys = {
+        (s.chord_types[0][0], s.chord_types[0][1]) for s in _HAND_SHAPES if s.chord_types
+    }
+    for triad in _ALL_TRIADS:
+        for seventh in _ALL_SEVENTHS:
+            if (triad, seventh) in hand_covered_keys:
+                continue
+            ct = (triad, seventh, "N", "N", "N")
+            for rs in (6, 5, 4):
+                _append_derived_variants(derived_shapes, ct, rs, f"derived-{ct}-{rs}")
+
+    all_shapes: list[Shape] = list(_HAND_SHAPES) + derived_shapes
+    shapes_by_key_lists: dict = {}
+    for s in all_shapes:
+        k = _key_for(s)
+        if k is None:
+            continue
+        shapes_by_key_lists.setdefault(k, []).append(s)
+    shapes_by_key: dict = {k: tuple(v) for k, v in shapes_by_key_lists.items()}
+
+    # Full-vocabulary completeness closure (spec 02 §9.3).
+    all_seventh_tokens = ("N",) + tuple(_EXT_SEMI["seventh"].keys())
+    all_ninth_tokens = ("N",) + tuple(_EXT_SEMI["ninth"].keys())
+    all_eleventh_tokens = ("N",) + tuple(_EXT_SEMI["eleventh"].keys())
+    all_thirteenth_tokens = ("N",) + tuple(_EXT_SEMI["thirteenth"].keys())
+
     for triad in _TRIAD_THIRD_FIFTH:
-        for seventh in _ALL_SEVENTH_TOKENS:
-            for ninth in _ALL_NINTH_TOKENS:
-                for eleventh in _ALL_ELEVENTH_TOKENS:
-                    for thirteenth in _ALL_THIRTEENTH_TOKENS:
+        for seventh in all_seventh_tokens:
+            for ninth in all_ninth_tokens:
+                for eleventh in all_eleventh_tokens:
+                    for thirteenth in all_thirteenth_tokens:
                         ct = (triad, seventh, ninth, eleventh, thirteenth)
-                        dummy = _ChordEvent(root_interval=0, triad=triad, bass_interval=0,
-                                             seventh=seventh, ninth=ninth, eleventh=eleventh,
-                                             thirteenth=thirteenth)
+                        dummy = _ChordEvent(
+                            root_interval=0, triad=triad, bass_interval=0,
+                            seventh=seventh, ninth=ninth, eleventh=eleventh,
+                            thirteenth=thirteenth,
+                        )
                         degs = _resolve_degrees(dummy)
                         dct_role, _ = _compute_dct(dummy, degs)
                         key = (triad, seventh)
                         exact_matches = tuple(
                             _find_exact_shape_matches(
-                                dummy, SHAPES_BY_KEY, root_pc, max_fret=15,
+                                dummy, shapes_by_key, root_pc, max_fret=15,
                                 dct_role=dct_role, require_extensions=True,
                             )
                             for root_pc in range(12)
                         )
                         if any(exact_matches):
                             continue
-                        # Genuine gap: derive a shape for this exact combo.
-                        # A sus4+11 stores its quality-bearing fourth under
-                        # the 11th role. In the fully extended dominant
-                        # variant, the lowest-fret assignment is often
-                        # register-invalid even though it is semitone-correct
-                        # (the shared low-interval gate rejects it). Prefer a
-                        # low-interval-safe assignment for this completeness
-                        # shape only; ordinary derived-shape choices retain
-                        # their established fretboard anchoring.
-                        prefer_low_interval_safe = ct == (
-                            "sus4", "b7", "9", "11", "13")
+                        prefer_low_interval_safe = ct == ("sus4", "b7", "9", "11", "13")
                         for rs in (6, 5, 4):
                             res = derive_shape(
                                 ct, rs, f"gapfill-{ct}-{rs}",
@@ -435,10 +411,80 @@ def _close_completeness_gaps():
                             if res is None:
                                 continue
                             shape, _ = res
-                            bucket = list(SHAPES_BY_KEY.get(key, ()))
+                            bucket = list(shapes_by_key.get(key, ()))
                             bucket.append(shape)
-                            SHAPES_BY_KEY[key] = tuple(bucket)
-                            ALL_SHAPES.append(shape)
+                            shapes_by_key[key] = tuple(bucket)
+                            all_shapes.append(shape)
+
+    return all_shapes, shapes_by_key
 
 
-_close_completeness_gaps()
+def _shape_cache_path() -> Path:
+    guitar_dir = Path(__file__).resolve().parent
+    voicing_dir = guitar_dir.parent
+    h = hashlib.sha256()
+    for p in (
+        guitar_dir / "pop_shapes.py",
+        guitar_dir / "derive.py",
+        guitar_dir / "model.py",
+        guitar_dir / "library.py",
+        voicing_dir / "types.py",
+        voicing_dir / "dct.py",
+    ):
+        try:
+            h.update(p.read_bytes())
+        except OSError:
+            h.update(str(p).encode("utf-8"))
+    return guitar_dir / "__pycache__" / f"pop_shapes_cache_{h.hexdigest()[:16]}.pkl"
+
+
+_LOADED_LIBRARY: tuple[list[Shape], dict] | None = None
+
+
+def get_shape_library() -> tuple[list[Shape], dict]:
+    """Return `(ALL_SHAPES, SHAPES_BY_KEY)`, loading from disk cache when valid."""
+    global _LOADED_LIBRARY
+    if _LOADED_LIBRARY is not None:
+        return _LOADED_LIBRARY
+
+    cache_path = _shape_cache_path()
+    if cache_path.exists():
+        try:
+            with cache_path.open("rb") as fh:
+                loaded = pickle.load(fh)
+            if (
+                isinstance(loaded, tuple)
+                and len(loaded) == 2
+                and isinstance(loaded[0], list)
+                and isinstance(loaded[1], dict)
+            ):
+                _LOADED_LIBRARY = loaded
+                globals()["ALL_SHAPES"] = loaded[0]
+                globals()["SHAPES_BY_KEY"] = loaded[1]
+                return _LOADED_LIBRARY
+        except Exception:
+            pass
+
+    all_shapes, shapes_by_key = _build_shape_library()
+    _LOADED_LIBRARY = (all_shapes, shapes_by_key)
+    globals()["ALL_SHAPES"] = all_shapes
+    globals()["SHAPES_BY_KEY"] = shapes_by_key
+
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(f".{os.getpid()}.tmp")
+        with tmp_path.open("wb") as fh:
+            pickle.dump(_LOADED_LIBRARY, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, cache_path)
+    except OSError:
+        pass
+
+    return _LOADED_LIBRARY
+
+
+def __getattr__(name: str):
+    if name == "ALL_SHAPES":
+        return get_shape_library()[0]
+    if name == "SHAPES_BY_KEY":
+        return get_shape_library()[1]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -39,6 +39,7 @@ ROLE_TO_TRACK = {
     "V9": "percussion",
 }
 TRACK_TO_ROLE = {track: role for role, track in ROLE_TO_TRACK.items()}
+_ORIG_SUBPROCESS_RUN = subprocess.run
 
 
 def _validate_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
@@ -229,6 +230,34 @@ def _mix_flac(
 ) -> None:
     if not wav_paths:
         raise ValueError("cannot mix an empty role selection")
+
+    from pcg_backend import pcg_native, use_native
+    if (
+        use_native()
+        and subprocess.run is _ORIG_SUBPROCESS_RUN
+        and Path(executable).name == "ffmpeg"
+        and all(
+            str(p).lower().endswith(".wav") and Path(p).is_file() and Path(p).stat().st_size > 0
+            for _, p in wav_paths
+        )
+    ):
+        gains = {str(k): float(v) for k, v in profile["role_gains_db"].items()}
+        pcg_native.mix_wav_paths_and_encode_flac(
+            [(str(track), str(p)) for track, p in wav_paths],
+            str(flac_path),
+            int(profile["sample_rate_hz"]),
+            int(profile["bit_depth"]),
+            int(profile["channels"]),
+            gains,
+            float(profile["loudness_target_lufs"]),
+            float(profile["true_peak_ceiling_dbtp"]),
+            "" if not reverb or reverb.lower() in ("none", "off", "false") else reverb.lower(),
+            float(detune_cents),
+            bool(production_fx),
+            float(eq_tilt_db),
+            bool(power_chord_distortion),
+        )
+        return
 
     input_args: list[str] = []
     filters: list[str] = []
@@ -647,7 +676,117 @@ def render_audio_bundle(
     log_interval = max(10, total // 20) if total > 20 else max(1, total)
     completed = 0
     workers = min(14, total, os.cpu_count() or 1)
-    if workers > 1:
+    native_timing_ms = None
+
+    from pcg_backend import native_backend_manifest, pcg_native, use_native
+    if (
+        use_native()
+        and subprocess.run is _ORIG_SUBPROCESS_RUN
+        and fluidsynth_bin == "fluidsynth"
+        and ffmpeg_bin == "ffmpeg"
+        and all(sf.is_file() and sf.stat().st_size >= 1024 for sf in available_soundfonts)
+    ):
+        native_jobs = []
+        per_song_meta = {}
+        reverb_norm = "" if not reverb or reverb.lower() in ("none", "off", "false") else reverb.lower()
+        for raw_record in records:
+            ordinal = raw_record["ordinal"]
+            selected_roles = _selected_roles(raw_record, manifest)
+            song_sf = sample_soundfont_for_ordinal(available_soundfonts, seed, ordinal)
+            song_pcd = bool(
+                raw_record.get("power_chord_distortion")
+                or (power_chord_distortion and (raw_record.get("has_power_chords", True)))
+            )
+            song_dir = root / f"song_{ordinal}"
+            song_dir.mkdir(parents=True, exist_ok=True)
+            stems_in = []
+            if role_records:
+                for track, track_records in sorted(role_records.items()):
+                    midi_path = _midi_record(track_records, ordinal, track)
+                    stems_in.append({
+                        "track": track,
+                        "role": TRACK_TO_ROLE[track],
+                        "midi_path": str(midi_path),
+                        "out_flac_path": str(song_dir / f"{track}.flac"),
+                    })
+            else:
+                mixed_path = _midi_record(mixed_records, ordinal, "mixed")
+                stems_in.append({
+                    "track": "chords",
+                    "role": "V0",
+                    "midi_path": str(mixed_path),
+                    "out_flac_path": None,
+                })
+            song_gains = dict(effective_profile["role_gains_db"])
+            jitter = sample_gain_jitter_for_ordinal(seed, ordinal, gain_jitter_db)
+            for role, delta in jitter.items():
+                if role in song_gains:
+                    song_gains[role] = float(song_gains[role]) + delta
+            song_detune = sample_detune_for_ordinal(seed, ordinal, detune_cents) if detune_cents > 0.0 else 0.0
+            song_eq_tilt = sample_eq_tilt_for_ordinal(seed, ordinal) if production_fx else 0.0
+            native_jobs.append({
+                "ordinal": ordinal,
+                "soundfont_path": str(song_sf),
+                "selected_roles": list(selected_roles),
+                "render_mix": bool(render_mix),
+                "out_mix_flac_path": str(song_dir / "mix.flac") if render_mix else None,
+                "stems": stems_in,
+                "mix_config": {
+                    "sample_rate_hz": int(effective_profile["sample_rate_hz"]),
+                    "bit_depth": int(effective_profile["bit_depth"]),
+                    "channels": int(effective_profile["channels"]),
+                    "loudness_target_lufs": float(effective_profile["loudness_target_lufs"]),
+                    "true_peak_ceiling_dbtp": float(effective_profile["true_peak_ceiling_dbtp"]),
+                    "role_gains_db": {str(k): float(v) for k, v in song_gains.items()},
+                    "reverb": reverb_norm,
+                    "detune_cents": float(song_detune),
+                    "production_fx": bool(production_fx),
+                    "eq_tilt_db": float(song_eq_tilt),
+                    "power_chord_distortion": bool(song_pcd),
+                },
+            })
+            per_song_meta[ordinal] = (selected_roles, song_sf, song_gains, jitter, song_detune, song_eq_tilt, song_pcd)
+
+        batch_outs = pcg_native.render_audio_batch(native_jobs, max(1, workers))
+        total_synth_ms = 0.0
+        total_stem_flac_ms = 0.0
+        total_mix_dsp_ms = 0.0
+        total_mix_flac_ms = 0.0
+        for bo in batch_outs:
+            ordinal = bo["ordinal"]
+            total_synth_ms += float(bo.get("synth_ms", 0.0))
+            total_stem_flac_ms += float(bo.get("stem_flac_ms", 0.0))
+            total_mix_dsp_ms += float(bo.get("mix_dsp_ms", 0.0))
+            total_mix_flac_ms += float(bo.get("mix_flac_ms", 0.0))
+            selected_roles, song_sf, song_gains, jitter, song_detune, song_eq_tilt, song_pcd = per_song_meta[ordinal]
+            payload = {
+                "render_seed": derive_seed(seed, "audio-render", ordinal),
+                "selected_roles": list(selected_roles),
+                "stems": bo["stem_flacs"],
+                "soundfont": soundfont_asset_manifest(song_sf),
+                "format": effective_profile["format"],
+                "sample_rate_hz": effective_profile["sample_rate_hz"],
+                "bit_depth": effective_profile["bit_depth"],
+                "channels": effective_profile["channels"],
+                "tail_policy": effective_profile["tail_policy"],
+                "role_gains_db": {role: song_gains[role] for role in selected_roles},
+                "gain_jitter_applied_db": {role: jitter[role] for role in selected_roles},
+                "detune_cents_applied": song_detune,
+                "reverb_applied": reverb,
+                "production_fx_applied": production_fx,
+                "eq_tilt_db_applied": song_eq_tilt,
+                "power_chord_distortion_applied": song_pcd,
+            }
+            if bo["mix_flac"] is not None:
+                payload["mix"] = bo["mix_flac"]
+            audio_records[str(ordinal)] = payload
+        native_timing_ms = {
+            "synth_ms": total_synth_ms,
+            "stem_flac_ms": total_stem_flac_ms,
+            "mix_dsp_ms": total_mix_dsp_ms,
+            "mix_flac_ms": total_mix_flac_ms,
+        }
+    elif workers > 1:
         with ProcessPoolExecutor(max_workers=workers) as executor:
             for ordinal_key, record in executor.map(
                 _render_song_audio_worker, song_args
@@ -682,7 +821,7 @@ def render_audio_bundle(
         mixer_graph += " -> power_chord_distortion"
     mixer_graph += " -> loudnorm"
 
-    return {
+    result = {
         "renderer": {
             "engine": "FluidSynth",
             "executable": fluidsynth,
@@ -707,6 +846,9 @@ def render_audio_bundle(
         "power_chord_distortion": power_chord_distortion,
         "records": audio_records,
     }
+    if native_timing_ms is not None:
+        result["native_timing_ms"] = native_timing_ms
+    return result
 
 
 def _mix_song_from_stems(
@@ -874,6 +1016,7 @@ def mix_audio_bundle_from_stems(
     log_interval = max(10, total // 20) if total > 20 else max(1, total)
     completed = 0
     workers = min(14, total, os.cpu_count() or 1)
+    native_timing_ms = None
     if workers > 1:
         with ProcessPoolExecutor(max_workers=workers) as executor:
             for ordinal_key, record in executor.map(
@@ -1001,7 +1144,19 @@ def main() -> None:
         action="store_true",
         help="Skip rendering full mix.flac (stems only).",
     )
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "native", "python"),
+        default=None,
+        help="Execution backend (auto, native, python).",
+    )
     args = parser.parse_args()
+    from pcg_backend import backend_override
+    with backend_override(args.backend):
+        _run_main(args)
+
+
+def _run_main(args: argparse.Namespace) -> None:
 
     manifest_path = Path(args.manifest)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

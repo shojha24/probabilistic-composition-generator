@@ -269,6 +269,34 @@ def mix_with_floor(dist: Dict[str, float], floor: Dict[str, float], epsilon: flo
 # Stage 1 -- Harmonic backbone, order-2 (Root,Triad) HMM with 3-level
 # interpolated backoff (§2)
 # ─────────────────────────────────────────────────────────────────────────────
+_STAGE1_CACHE: dict[tuple[int, float], tuple] = {}
+
+
+def _get_stage1_native_tables(stage1: dict, add_k: float):
+    key = (id(stage1), add_k)
+    cached = _STAGE1_CACHE.get(key)
+    if cached is not None:
+        return cached
+    level0_counts = stage1["level0"]["counts"]
+    l0 = normalize_with_addk(level0_counts, add_k)
+    states = list(l0.keys())
+    state_to_idx = {s: i for i, s in enumerate(states)}
+    l0_vec = [l0[s] for s in states]
+    l1_sparse = {}
+    for ctx1, cmap in stage1["level1"]["counts"].items():
+        idxs = [state_to_idx[s] for s in cmap if s in state_to_idx]
+        cnts = [float(cmap[s]) for s in cmap if s in state_to_idx]
+        l1_sparse[ctx1] = (idxs, cnts)
+    l2_sparse = {}
+    for ctx2, cmap in stage1["level2"]["counts"].items():
+        idxs = [state_to_idx[s] for s in cmap if s in state_to_idx]
+        cnts = [float(cmap[s]) for s in cmap if s in state_to_idx]
+        l2_sparse[ctx2] = (idxs, cnts)
+    entry = (states, state_to_idx, l0_vec, l1_sparse, l2_sparse)
+    _STAGE1_CACHE[key] = entry
+    return entry
+
+
 def stage1_distribution(
     ctx1: Optional[str],
     ctx2: Optional[str],
@@ -282,6 +310,21 @@ def stage1_distribution(
     ctx2 = "state_{t-2}|state_{t-1}", or None if there's < 2 chords of history.
     """
     level0_counts = stage1["level0"]["counts"]
+    if not level0_counts:
+        return {}
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        states, state_to_idx, l0_vec, l1_sparse, l2_sparse = _get_stage1_native_tables(stage1, params.add_k)
+        l1_idx, l1_cnts = l1_sparse.get(ctx1, ([], [])) if ctx1 is not None else ([], [])
+        l2_idx, l2_cnts = l2_sparse.get(ctx2, ([], [])) if ctx2 is not None else ([], [])
+        ctx1_idx = state_to_idx.get(ctx1, -1) if ctx1 is not None else -1
+        probs = pcg_native.stage1_distribution(
+            l0_vec, l1_idx, l1_cnts, l2_idx, l2_cnts, ctx1_idx,
+            float(params.discount), float(params.add_k), float(params.temperature),
+            float(params.epsilon_floor), float(params.self_transition_discount),
+        )
+        return dict(zip(states, probs))
+
     l0 = normalize_with_addk(level0_counts, params.add_k)
     if not l0:
         return {}

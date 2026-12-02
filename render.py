@@ -1070,7 +1070,16 @@ def render_midi_scores(
     *,
     seed: int,
 ) -> dict[str, dict[str, str]]:
-    """Convert score blocks to deterministic MIDI using the pinned Java renderer."""
+    """Convert score blocks to deterministic MIDI using the pinned Java renderer (or pcg_native)."""
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        workers = min(14, os.cpu_count() or 1)
+        return pcg_native.render_midi_scores(
+            str(Path(score_path).resolve()),
+            str(Path(output_dir).resolve()),
+            int(seed),
+            int(workers),
+        )
     repo_root = Path(__file__).resolve().parent
     score_path = Path(score_path)
     output_dir = Path(output_dir)
@@ -1754,8 +1763,12 @@ def render_directory(
             )
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["sound_design"]["stage"] = "midi"
+        from pcg_backend import native_backend_manifest, use_native
+        nb_info = native_backend_manifest(["voicing", "melody_beam", "midi_humanize", "audio_synth", "audio_dsp"])
+        if nb_info is not None:
+            manifest["sound_design"]["native_backend"] = nb_info
         manifest["sound_design"]["midi"] = {
-            "renderer": "HumanizedMidiRenderer.java",
+            "renderer": "pcg_native" if use_native() else "HumanizedMidiRenderer.java",
             "seed_derivation_version": "fnv1a64-v1",
             "records": midi_records,
         }
@@ -1945,34 +1958,42 @@ def main() -> None:
         default=True,
         help="Apply dynamic compand, tape saturation, and spectral EQ tilt in final mix (default: True).",
     )
-    args = parser.parse_args()
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    render_directory(
-        args.in_dir,
-        args.out,
-        args.seed,
-        args.mode,
-        arpeggio_percent=args.arpeggio_percent,
-        pad_percent=args.pad_percent,
-        percussion_percent=args.percussion_percent,
-        melody_condition=args.melody_condition,
-        melody_profile=args.melody_profile,
-        melody_percent=args.melody_percent,
-        melody_collapse_probability=args.melody_collapse_probability,
-        melody_decoder=args.melody_decoder,
-        melody_phrase_bars=args.melody_phrase_bars,
-        melody_breath_beats=args.melody_breath_beats,
-        melody_stepwise_bonus=args.melody_stepwise_bonus,
-        melody_repeat_penalty=args.melody_repeat_penalty,
-        condition=args.condition,
-        stage=args.stage,
-        midi_output=args.midi_output,
-        audio_output=args.audio_output,
-        soundfont=args.soundfont,
-        fluidsynth_bin=args.fluidsynth,
-        ffmpeg_bin=args.ffmpeg,
-        production_fx=args.production_fx,
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "native", "python"),
+        default=None,
+        help="Execution backend (auto, native, python).",
     )
+    args = parser.parse_args()
+    from pcg_backend import backend_override
+    with backend_override(args.backend):
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        render_directory(
+            args.in_dir,
+            args.out,
+            args.seed,
+            args.mode,
+            arpeggio_percent=args.arpeggio_percent,
+            pad_percent=args.pad_percent,
+            percussion_percent=args.percussion_percent,
+            melody_condition=args.melody_condition,
+            melody_profile=args.melody_profile,
+            melody_percent=args.melody_percent,
+            melody_collapse_probability=args.melody_collapse_probability,
+            melody_decoder=args.melody_decoder,
+            melody_phrase_bars=args.melody_phrase_bars,
+            melody_breath_beats=args.melody_breath_beats,
+            melody_stepwise_bonus=args.melody_stepwise_bonus,
+            melody_repeat_penalty=args.melody_repeat_penalty,
+            condition=args.condition,
+            stage=args.stage,
+            midi_output=args.midi_output,
+            audio_output=args.audio_output,
+            soundfont=args.soundfont,
+            fluidsynth_bin=args.fluidsynth,
+            ffmpeg_bin=args.ffmpeg,
+            production_fx=args.production_fx,
+        )
 
 
 if __name__ == "__main__":

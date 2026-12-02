@@ -14,7 +14,7 @@ from ..candidates import Candidate
 from ..engine import CandidateGenParams
 from ..guitar.model import shape_distance
 from ..guitar.library import make_shape_library_source, ExtensionDropTracker
-from ..guitar.pop_shapes import ALL_SHAPES, SHAPES_BY_KEY
+from ..guitar.pop_shapes import get_shape_library
 from ..types import resolve_degrees
 
 MAX_FRET = 12
@@ -29,13 +29,33 @@ FRET_DRIFT_WEIGHT = 1.5
 # (spec 07 hook) complements this with a by-chord-type breakdown.
 drop_tracker = ExtensionDropTracker()
 
-_candidate_source_impl = make_shape_library_source(
-    ALL_SHAPES, SHAPES_BY_KEY, max_fret=MAX_FRET, max_fret_span=MAX_FRET_SPAN,
-)
+_candidate_source_impl = None
+
+
+def _get_candidate_source():
+    global _candidate_source_impl
+    if _candidate_source_impl is None:
+        all_shapes, shapes_by_key = get_shape_library()
+        _candidate_source_impl = make_shape_library_source(
+            all_shapes, shapes_by_key, max_fret=MAX_FRET, max_fret_span=MAX_FRET_SPAN,
+        )
+    return _candidate_source_impl
 
 
 def candidate_source(p: CandidateGenParams) -> list:
-    return _candidate_source_impl(p)
+    return _get_candidate_source()(p)
+
+
+def __getattr__(name: str):
+    if name == "ALL_SHAPES":
+        all_shapes = get_shape_library()[0]
+        globals()["ALL_SHAPES"] = all_shapes
+        return all_shapes
+    if name == "SHAPES_BY_KEY":
+        shapes_by_key = get_shape_library()[1]
+        globals()["SHAPES_BY_KEY"] = shapes_by_key
+        return shapes_by_key
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def role_penalty(candidate: Candidate, prev, ctx: dict, policy: VoicerPolicy) -> float:

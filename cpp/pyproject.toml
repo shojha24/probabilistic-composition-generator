@@ -1,0 +1,13 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "pcg_native"
+version = "0.1.0"
+description = "Native C++20 acceleration for probabilistic-composition-generator"
+requires-python = ">=3.10"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+wheel.install-dir = "."

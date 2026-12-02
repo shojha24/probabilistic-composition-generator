@@ -466,6 +466,25 @@ def beam_octave_assignment(role_pcs: list[tuple], window_lo: int, window_hi: int
     shift keep pure symmetric behaviour."""
     role_targets = TEMPLATE_ROLE_TARGETS.get(
         template, TEMPLATE_ROLE_TARGETS["balanced"])
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        from .types import DEGREE_RANK
+        role_to_idx = dict(DEGREE_RANK)
+        idx_to_role = {v: k for k, v in DEGREE_RANK.items()}
+        if all(r in role_to_idx for r, _ in role_pcs) and (not role_windows or all(r in role_to_idx for r in role_windows)):
+            c_rw = [(role_to_idx[r], int(v[0]), int(v[1])) for r, v in (role_windows or {}).items()]
+            raw = pcg_native.beam_octave_assignment(
+                [(role_to_idx[r], int(pc)) for r, pc in role_pcs],
+                int(window_lo),
+                int(window_hi),
+                int(anchor_center),
+                [int(p) for p in (prev_midi or ())],
+                int(beam_width),
+                int(anchor_shift),
+                str(template),
+                c_rw,
+            )
+            return [[(idx_to_role[r_idx], p) for r_idx, p in a] for a in raw]
     # The original balanced mapping remains a light tie-breaker. Explicit
     # profiles need a stronger beam preference so their alternatives survive
     # the bounded search instead of collapsing into the same few placements;
@@ -620,6 +639,51 @@ def apply_doubling_variants(assignment: list[tuple], doubling_roles: list[str],
     ]
     if max_doublings <= 0:
         return variants
+
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        from .types import DEGREE_RANK
+        role_to_idx = dict(DEGREE_RANK)
+        idx_to_role = {v: k for k, v in DEGREE_RANK.items()}
+        # Handle any unexpected role names safely by falling back to Python
+        if (
+            all(r in role_to_idx for r, _ in assignment)
+            and all(r in role_to_idx for r in valid_roles)
+            and (forced_dct_role is None or forced_dct_role in role_to_idx)
+        ):
+            c_assign = [(role_to_idx[r], int(p)) for r, p in assignment]
+            c_valid = [role_to_idx[r] for r in valid_roles]
+            c_role_opts = [
+                (role_to_idx[r], list(role_octave_options(role_pc_lookup[r], window_lo, window_hi)))
+                for r in valid_roles
+            ]
+            forced_idx = role_to_idx[forced_dct_role] if (forced_dct_role and forced_dct_role in role_pc_lookup) else -1
+            forced_opts = (
+                list(role_octave_options(role_pc_lookup[forced_dct_role], window_lo, window_hi))
+                if forced_idx >= 0 else []
+            )
+            mt_state = list(rng.getstate()[1])
+            raw_variants, new_mt_state = pcg_native.apply_doubling_variants(
+                c_assign,
+                c_valid,
+                list(valid_roles),
+                c_role_opts,
+                int(window_lo),
+                int(window_hi),
+                int(max_doublings),
+                mt_state,
+                int(anchor_center),
+                int(anchor_shift),
+                int(max_variants),
+                int(forced_idx),
+                forced_opts,
+            )
+            rng.setstate((3, tuple(new_mt_state), None))
+            return [
+                [(idx_to_role[r_idx], p) for r_idx, p in variant]
+                for variant in raw_variants
+            ]
+
     ordinary_budget = max_doublings - (1 if forced_dct_role else 0)
     if ordinary_budget < 0:
         ordinary_budget = 0
@@ -789,6 +853,71 @@ def free_placement(role_pcs: list[tuple], window_lo: int, window_hi: int,
     and doubling for it silently becomes a no-op -- which can starve
     low-cardinality chords of a legal >=min_voices candidate entirely when
     that thinned role was the only way to reach the voice-count floor."""
+    role_pc_lookup = dict(doubling_pcs or {})
+    role_pc_lookup.update({role: pc for role, pc in role_pcs})
+    clash_color = _clash_bipartition(list(role_pc_lookup.items()), cluster_min_gap)
+    clash_edges = _clash_edges(list(role_pc_lookup.items())) if clash_color is not None else []
+    out = []
+    any_clash_clean = False
+
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        from .types import DEGREE_RANK
+        role_to_idx = dict(DEGREE_RANK)
+        idx_to_role = {v: k for k, v in DEGREE_RANK.items()}
+        valid_d = [r for r in doubling_roles if r in role_pc_lookup and r != forced_dct_role]
+        if (
+            all(r in role_to_idx for r, _ in role_pcs)
+            and all(r in role_to_idx for r in valid_d)
+            and all(r in role_to_idx for r in role_pc_lookup)
+            and (forced_dct_role is None or forced_dct_role in role_to_idx)
+        ):
+            forced_idx = role_to_idx[forced_dct_role] if (forced_dct_role and forced_dct_role in role_pc_lookup) else -1
+            c_cands, any_clash_clean, new_mt = pcg_native.free_placement_core(
+                [(role_to_idx[r], int(pc)) for r, pc in role_pcs],
+                int(window_lo), int(window_hi), int(anchor_center),
+                [int(p) for p in (prev_midi or ())],
+                [role_to_idx[r] for r in valid_d],
+                valid_d,
+                [(role_to_idx[r], int(pc)) for r, pc in role_pc_lookup.items()],
+                int(max_doublings),
+                list(rng.getstate()[1]),
+                int(beam_width), int(max_candidates), int(anchor_shift),
+                str(template), int(forced_idx),
+                [(role_to_idx[r1], role_to_idx[r2]) for r1, r2 in clash_edges],
+                int(cluster_min_gap), int(_MAX_BASE_ASSIGNMENTS_FOR_DOUBLING),
+            )
+            rng.setstate((3, tuple(new_mt), None))
+            out = [
+                Candidate(
+                    pitches, [idx_to_role[ri] for ri in r_idxs],
+                    meta={
+                        "voicing_template": template,
+                        "candidate_source": "free_placement",
+                        "generation_phase": "normal",
+                        "dct_repair": False,
+                        "forced_dct_copy": forced_copy,
+                        "octave_offset": 0,
+                    },
+                )
+                for pitches, r_idxs, forced_copy in c_cands
+            ]
+            if clash_color is not None:
+                direct = _clash_aware_free_candidates(
+                    role_pcs, role_pc_lookup, clash_color, window_lo, window_hi,
+                    anchor_center, rng, min_gap=cluster_min_gap, template=template,
+                    forced_dct_role=(forced_dct_role if max_doublings > 0 else None),
+                )
+                if not any_clash_clean:
+                    combined = direct + out
+                elif len(role_pcs) >= 6 and direct:
+                    reserve = min(len(direct), max(1, max_candidates // 8))
+                    combined = out[:max_candidates - reserve] + direct[:reserve]
+                else:
+                    combined = out
+                return combined[:max_candidates]
+            return out[:max_candidates]
+
     assignments = beam_octave_assignment(role_pcs, window_lo, window_hi,
                                           anchor_center, prev_midi, beam_width, rng,
                                           anchor_shift=anchor_shift, template=template)
@@ -796,20 +925,6 @@ def free_placement(role_pcs: list[tuple], window_lo: int, window_hi: int,
     # `hand_split_free_placement`: expanding doubling variants for every
     # surviving beam is wasteful; the beam is already ordered best-first.
     assignments = assignments[:_MAX_BASE_ASSIGNMENTS_FOR_DOUBLING]
-    role_pc_lookup = dict(doubling_pcs or {})
-    role_pc_lookup.update({role: pc for role, pc in role_pcs})
-    # See `hand_split_free_placement`'s identical mechanism: the beam
-    # search minimizes distance-to-anchor independently per role, with no
-    # awareness of which *other* roles it clashes with -- for a chord with
-    # a semitone-adjacent role pair (e.g. `min7(9,11)`'s 3rd/9th), that
-    # reliably packs both roles into the same tight register instead of
-    # ever spreading them >= `cluster_min_gap` apart, since anchor-nearness
-    # dominates every beam step. This isn't hand-split-specific: it hits
-    # plain `free_placement` (pad voicers) exactly the same way.
-    clash_color = _clash_bipartition(list(role_pc_lookup.items()), cluster_min_gap)
-    clash_edges = _clash_edges(list(role_pc_lookup.items())) if clash_color is not None else []
-    out = []
-    any_clash_clean = False
     for assignment in assignments:
         remaining = max_candidates - len(out)
         if remaining <= 0:
@@ -1352,6 +1467,73 @@ def hand_split_free_placement(role_pcs: list[tuple], lh_window: tuple, rh_window
     that were dropped from the core `role_pcs` degree set."""
     window_lo = min(lh_window[0], rh_window[0])
     window_hi = max(lh_window[1], rh_window[1])
+    role_pc_lookup = dict(doubling_pcs or {})
+    role_pc_lookup.update({role: pc for role, pc in role_pcs})
+    role_pc_lookup = dict(doubling_pcs or {})
+    role_pc_lookup.update({role: pc for role, pc in role_pcs})
+    clash_color = _clash_bipartition(list(role_pc_lookup.items()), cluster_min_gap)
+    clash_edges = _clash_edges(list(role_pc_lookup.items())) if clash_color is not None else []
+    out = []
+    any_clash_clean = False
+
+    from pcg_backend import pcg_native, use_native
+    if use_native():
+        from .types import DEGREE_RANK
+        role_to_idx = dict(DEGREE_RANK)
+        idx_to_role = {v: k for k, v in DEGREE_RANK.items()}
+        valid_d = [r for r in doubling_roles if r in role_pc_lookup and r != forced_dct_role]
+        if (
+            all(r in role_to_idx for r, _ in role_pcs)
+            and all(r in role_to_idx for r in valid_d)
+            and all(r in role_to_idx for r in role_pc_lookup)
+            and (not role_windows or all(r in role_to_idx for r in role_windows))
+            and (forced_dct_role is None or forced_dct_role in role_to_idx)
+        ):
+            forced_idx = role_to_idx[forced_dct_role] if (forced_dct_role and forced_dct_role in role_pc_lookup) else -1
+            c_rw = [(role_to_idx[r], int(v[0]), int(v[1])) for r, v in (role_windows or {}).items()]
+            c_cands, any_clash_clean, new_mt = pcg_native.hand_split_core(
+                [(role_to_idx[r], int(pc)) for r, pc in role_pcs],
+                int(lh_window[0]), int(lh_window[1]),
+                int(rh_window[0]), int(rh_window[1]),
+                int(lh_max_voices), int(rh_max_voices), int(max_hand_span),
+                int(anchor_center), [int(p) for p in (prev_midi or ())],
+                [role_to_idx[r] for r in valid_d],
+                valid_d,
+                [(role_to_idx[r], int(pc)) for r, pc in role_pc_lookup.items()],
+                int(max_doublings), list(rng.getstate()[1]),
+                int(beam_width), int(max_candidates), int(anchor_shift),
+                str(template), c_rw, int(forced_idx),
+                [(role_to_idx[r1], role_to_idx[r2]) for r1, r2 in clash_edges],
+                int(cluster_min_gap), int(_MAX_BASE_ASSIGNMENTS_FOR_DOUBLING),
+            )
+            rng.setstate((3, tuple(new_mt), None))
+            out = [
+                Candidate(
+                    pitches, [idx_to_role[ri] for ri in r_idxs],
+                    hands={"lh": lh_p, "rh": rh_p},
+                    meta={
+                        "voicing_template": template,
+                        "candidate_source": "free_placement",
+                        "generation_phase": "normal",
+                        "dct_repair": False,
+                        "forced_dct_copy": forced_copy,
+                        "octave_offset": 0,
+                    },
+                )
+                for pitches, r_idxs, lh_p, rh_p, forced_copy in c_cands
+            ]
+            if clash_color is not None and not any_clash_clean:
+                direct = _clash_aware_direct_candidates(
+                    role_pcs, role_pc_lookup, clash_color, lh_window, rh_window,
+                    lh_max_voices, rh_max_voices, anchor_center, rng, max_hand_span,
+                    template=template,
+                    forced_dct_role=(forced_dct_role if max_doublings > 0 else None),
+                    max_voices=lh_max_voices + rh_max_voices,
+                )
+                combined = (direct + out) if forced_dct_role is not None else (out + direct)
+                return combined[:max_candidates]
+            return out[:max_candidates]
+
     assignments = beam_octave_assignment(role_pcs, window_lo, window_hi,
                                           anchor_center, prev_midi, beam_width, rng,
                                           anchor_shift=anchor_shift, template=template,
@@ -1364,18 +1546,6 @@ def hand_split_free_placement(role_pcs: list[tuple], lh_window: tuple, rh_window
     # the combinatorial blow-up; `_select`'s real cost function still runs
     # over whatever survives, so this doesn't change which candidate wins.
     assignments = assignments[:_MAX_BASE_ASSIGNMENTS_FOR_DOUBLING]
-    role_pc_lookup = dict(doubling_pcs or {})
-    role_pc_lookup.update({role: pc for role, pc in role_pcs})
-    # Computed once per chord (roles/pcs are fixed across every octave
-    # assignment and doubling variant below) -- see `_clash_bipartition`'s
-    # docstring for why this exists: chords with multiple simultaneous
-    # semitone-clash pairs (e.g. altered-dominant `7(b9,11,13)`) can have
-    # *zero* valid contiguous-by-pitch LH/RH split even though an obvious
-    # role-based one exists.
-    clash_color = _clash_bipartition(list(role_pc_lookup.items()), cluster_min_gap)
-    clash_edges = _clash_edges(list(role_pc_lookup.items())) if clash_color is not None else []
-    out = []
-    any_clash_clean = False
     for assignment in assignments:
         remaining = max_candidates - len(out)
         if remaining <= 0:

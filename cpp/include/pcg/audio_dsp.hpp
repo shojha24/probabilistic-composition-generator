@@ -1,0 +1,68 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace pcg {
+
+struct StemBuffer {
+    std::string role;          // "V0", "V1", "V2", "V9"
+    std::vector<float> mono;   // normalized [-1.0f, 1.0f]
+};
+
+struct MixConfig {
+    int sample_rate_hz = 22050;
+    int bit_depth = 16;
+    int channels = 1;
+    double loudness_target_lufs = -18.0;
+    double true_peak_ceiling_dbtp = -1.0;
+    std::string reverb;        // "", "room", "plate", "hall"
+    double detune_cents = 0.0;
+    bool production_fx = false;
+    double eq_tilt_db = 0.0;
+    bool power_chord_distortion = false;
+    std::unordered_map<std::string, double> role_gains_db;
+};
+
+struct FlacResult {
+    std::string path;
+    std::string sha256;
+    double dsp_ms = 0.0;
+    double flac_ms = 0.0;
+};
+
+/**
+ * Encode planar float buffers (left, optional right) to FLAC on disk and return path + sha256.
+ */
+FlacResult encode_flac_from_float(
+    const float* left,
+    const float* right,
+    size_t num_frames,
+    const std::string& out_flac_path,
+    int sample_rate_hz,
+    int bit_depth,
+    int channels
+);
+
+/**
+ * T1: Full mixing & mastering DSP graph + FLAC encode + SHA-256.
+ */
+FlacResult mix_and_encode_flac(
+    const std::vector<StemBuffer>& stems,
+    const std::string& out_flac_path,
+    const MixConfig& cfg
+);
+
+/**
+ * Load WAV/FLAC/raw or mix from WAV paths on disk (used when T1 is run without T3).
+ */
+FlacResult mix_wav_paths_and_encode_flac(
+    const std::vector<std::pair<std::string, std::string>>& track_wav_paths,
+    const std::string& out_flac_path,
+    const MixConfig& cfg
+);
+
+} // namespace pcg

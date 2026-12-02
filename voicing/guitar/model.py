@@ -142,6 +142,30 @@ def realize(shape: Shape, chord_root_pc: int, max_fret: int = 12,
     s_idx_root = STRING_NUMS.index(
         shape.retained_root_string or shape.root_string
     )
+    from pcg_backend import pcg_native, use_native
+    if use_native() and (shape.native_root_pc is not None or shape.frets[s_idx_root] != "x"):
+        frets_in = [-1 if f == "x" else int(f) for f in shape.frets]
+        deg_in = list(range(6))
+        nat_pc = -1 if shape.native_root_pc is None else int(shape.native_root_pc)
+        res = pcg_native.realize_guitar_shape(
+            frets_in,
+            deg_in,
+            int(s_idx_root),
+            nat_pc,
+            bool(shape.open_only),
+            int(chord_root_pc),
+            int(max_fret),
+            int(octave_offset),
+        )
+        if res is None:
+            return None
+        return {
+            "pitches": res["pitches"],
+            "roles": [shape.degrees[i] for i in res["degree_indices"]],
+            "strings": res["strings"],
+            "root_fret": res["root_fret"],
+            "muted": shape.muted_strings(),
+        }
     if shape.native_root_pc is not None:
         native_root_pc = shape.native_root_pc % 12
     else:
