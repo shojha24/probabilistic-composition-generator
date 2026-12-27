@@ -379,6 +379,52 @@ def _apply_self_transition_discount(dist: Dict[str, float], self_state: str, del
     return out
 
 
+def sample_markov_bridge(
+    ctx1: Optional[str],
+    ctx2: Optional[str],
+    target_next: str,
+    stage1: dict,
+    params: GenParams,
+    rng: random.Random,
+) -> Optional[str]:
+    """Sample an attested 2-step Markov bridge state c between (ctx1, ctx2) and target_next (Spec 21 §3.2.C).
+
+    Scores each attested successor c of (ctx1, ctx2) that also has an attested
+    transition c -> target_next by:
+        P_Stage1(c | ctx1, ctx2) * P_Stage1(target_next | ctx2_next, c)
+    Returns None if no attested bridge exists.
+    """
+    if ctx1 is None or not target_next:
+        return None
+    l1_counts = stage1["level1"]["counts"]
+    local_succ = l1_counts.get(ctx1, {})
+    if not local_succ:
+        return None
+    dist_c = stage1_distribution(ctx1, ctx2, stage1, params)
+    if not dist_c:
+        return None
+
+    bridge_weights: Dict[str, float] = {}
+    for cand, count_in in local_succ.items():
+        if count_in <= 0:
+            continue
+        out_counts = l1_counts.get(cand, {})
+        if out_counts.get(target_next, 0) <= 0:
+            continue
+        p_in = dist_c.get(cand, 0.0)
+        if p_in <= 0.0:
+            continue
+        next_ctx2 = f"{ctx1}|{cand}"
+        dist_out = stage1_distribution(cand, next_ctx2, stage1, params)
+        p_out = dist_out.get(target_next, 0.0)
+        if p_out > 0.0:
+            bridge_weights[cand] = p_in * p_out
+
+    if not bridge_weights:
+        return None
+    return weighted_choice(bridge_weights, rng)
+
+
 def _attested_transition_counts(
     ctx1: Optional[str],
     ctx2: Optional[str],

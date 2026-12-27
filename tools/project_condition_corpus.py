@@ -457,6 +457,7 @@ def _project_one(
     production_fx: bool = True,
     power_chord_distortion: bool = True,
     noise_floor: bool = True,
+    codec_aug: bool = True,
     stems_data: dict[str, Any] | None = None,
     fluidsynth_bin: str,
     ffmpeg_bin: str,
@@ -644,6 +645,7 @@ def _project_one(
                 production_fx=production_fx,
                 power_chord_distortion=power_chord_distortion,
                 noise_floor=noise_floor,
+                codec_aug=codec_aug,
             )
             manifest["sound_design"]["stage"] = "audio"
             manifest["sound_design"]["audio_rendered"] = True
@@ -681,6 +683,7 @@ def project_conditions(
     production_fx: bool = True,
     power_chord_distortion: bool = True,
     noise_floor: bool = True,
+    codec_aug: bool = True,
     stems_dir: str | Path | None = None,
     fluidsynth_bin: str = "fluidsynth",
     ffmpeg_bin: str = "ffmpeg",
@@ -771,6 +774,7 @@ def project_conditions(
             production_fx=production_fx,
             power_chord_distortion=power_chord_distortion,
             noise_floor=noise_floor,
+            codec_aug=codec_aug,
             stems_data=stems_data,
             fluidsynth_bin=fluidsynth_bin,
             ffmpeg_bin=ffmpeg_bin,
@@ -848,7 +852,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--noise-floor",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Apply deterministic per-song room/tape noise floor post-loudnorm (default: True, Spec 20 §4.1).",
+        help="Apply deterministic per-song room/tape noise floor post-loudnorm (default: True, Spec 20/21).",
+    )
+    parser.add_argument(
+        "--codec-aug",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Apply deterministic lossy MP3/AAC codec round-trip and vintage bandwidth augmentation (default: True, Spec 21 §5.1).",
     )
     parser.add_argument(
         "--stems-dir",
@@ -903,6 +913,7 @@ def _main_impl(args: argparse.Namespace) -> None:
         production_fx=args.production_fx,
         power_chord_distortion=args.power_chord_distortion,
         noise_floor=args.noise_floor,
+        codec_aug=args.codec_aug,
         stems_dir=args.stems_dir,
         fluidsynth_bin=args.fluidsynth,
         ffmpeg_bin=args.ffmpeg,

@@ -168,9 +168,15 @@ def slice_chord_events(
             else True
         )
 
+        event_section = (
+            getattr(event, "section", None)
+            if isinstance(event, ChordEvent)
+            else event.get("section")
+        )
+
         def make_slice(t_start: float, d_tok: str, d_beats: float, b_int: int, b_name: str, h_label: str) -> dict:
             d_sec = d_beats * seconds_per_beat
-            return {
+            item = {
                 "is_no_chord": False,
                 "root_interval": root_interval,
                 "triad": triad,
@@ -188,6 +194,9 @@ def slice_chord_events(
                 "time_start": t_start,
                 "time_end": t_start + d_sec,
             }
+            if event_section is not None:
+                item["section"] = event_section
+            return item
 
         base_bass_interval = (
             event.bass_interval if isinstance(event, ChordEvent)

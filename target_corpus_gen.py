@@ -35,6 +35,7 @@ from chord_gen import (
     apply_no_chord_filter,
     no_chord_summary,
     reconstruct_harte,
+    sample_markov_bridge,
     select_extension_trie,
     stage1_distribution,
     stage2_distribution,
@@ -73,7 +74,7 @@ RARE_TRIAD_TARGETS: Dict[str, Dict[str, int]] = {
         "augmented": 800,
         "diminished": 1_000,
         "1": 3_000,
-        "5": 5_500,
+        "5": 7_500,
         "sus4": 4_500,
     },
 }
@@ -532,6 +533,7 @@ class TargetChordGenerator(ChordGenerator):
         }
         self._stage1_dist_cache: Dict[Tuple[Optional[str], Optional[str]], Dict[str, float]] = {}
         self._stage2_dist_cache: Dict[Tuple[str, Optional[str]], Dict[str, float]] = {}
+        self.macro_structure_rate: float = 0.0
 
     def write_song(
         self,
@@ -916,11 +918,414 @@ class TargetChordGenerator(ChordGenerator):
                 return minimum_active, trie
         return None
 
+    def _build_chord_event(
+        self,
+        chosen_state: str,
+        state_hist: TargetGenState,
+        quota: Optional[GenerationQuota],
+        seconds_per_beat: float,
+        current_time: float,
+        targeted_triad: bool = False,
+        section: Optional[str] = None,
+    ) -> Tuple[dict, Optional[str], bool]:
+        """Build one chord event from a chosen Stage 1 state using Stage 2 & Stage 3."""
+        root_str, triad = chosen_state.rsplit("_", 1)
+        root_interval = int(root_str)
+
+        duration_token = self.rng.choices(
+            list(self.duration_weights),
+            weights=list(self.duration_weights.values()),
+            k=1,
+        )[0]
+        duration_beats = DURATION_BEATS[duration_token]
+        duration_seconds = duration_beats * seconds_per_beat
+
+        if triad in ("1", "5"):
+            bass_str = "0"
+            bass_interval = 0
+        else:
+            sustained_inversion = False
+            if getattr(self, "sustained_inversion_rate", 0.0) > 0 and duration_token in ("w", "h"):
+                if self.rng.random() < self.sustained_inversion_rate:
+                    third_int, fifth_int = TRIAD_THIRD_FIFTH.get(triad, (None, None))
+                    if third_int is not None or fifth_int is not None:
+                        if self.rng.random() < 0.60 and third_int is not None:
+                            bass_interval = third_int
+                        elif fifth_int is not None:
+                            bass_interval = fifth_int
+                        else:
+                            bass_interval = third_int
+                        bass_str = str(bass_interval)
+                        sustained_inversion = True
+
+            if not sustained_inversion:
+                s2_key = (root_str, state_hist.bass_prev)
+                dist2 = self._stage2_dist_cache.get(s2_key)
+                if dist2 is None:
+                    raw_dist2 = stage2_distribution(
+                        root_str, state_hist.bass_prev, self.stage2, self.params
+                    )
+                    if raw_dist2:
+                        attenuated = {
+                            b: (p if b == "0" else p * 0.85)
+                            for b, p in raw_dist2.items()
+                        }
+                        att_total = sum(attenuated.values())
+                        dist2 = (
+                            {b: p / att_total for b, p in attenuated.items()}
+                            if att_total > 0
+                            else raw_dist2
+                        )
+                    else:
+                        dist2 = raw_dist2
+                    self._stage2_dist_cache[s2_key] = dist2
+                bass_str = weighted_choice(dist2, self.rng) if dist2 else "0"
+                bass_interval = int(bass_str)
+
+        targeted_extension_value: Optional[str] = None
+        targeted_dense = False
+        if triad in ("1", "5"):
+            seventh, ninth, eleventh, thirteenth = ("N", "N", "N", "N")
+        else:
+            target_tuple = None
+            target_value = None
+            dense_due = (
+                quota is not None
+                and quota.can_target()
+                and any(
+                    quota.dense_is_due(minimum_active)
+                    for minimum_active in quota.dense_targets
+                )
+            )
+            if dense_due:
+                dense_target = self._target_dense_extension(
+                    chosen_state, triad, quota
+                )
+                if dense_target is not None:
+                    minimum_active, dense_trie = dense_target
+                    target_tuple = walk_extension_trie_density(
+                        dense_trie,
+                        bass_str,
+                        state_hist.ext_prev_str,
+                        minimum_active,
+                        self.params,
+                        self.rng,
+                    )
+                    if target_tuple is None and bass_str != "0":
+                        target_tuple = walk_extension_trie_density(
+                            dense_trie,
+                            "0",
+                            state_hist.ext_prev_str,
+                            minimum_active,
+                            self.params,
+                            self.rng,
+                        )
+                        if target_tuple is not None:
+                            bass_str = "0"
+                            bass_interval = 0
+                    targeted_dense = target_tuple is not None
+
+            if target_tuple is None:
+                target = self._target_extension(chosen_state, triad, quota)
+                if target is not None:
+                    target_slot, target_value, target_trie = target
+                    target_tuple = walk_extension_trie_target(
+                        target_trie,
+                        bass_str,
+                        state_hist.ext_prev_str,
+                        target_slot,
+                        target_value,
+                        self.params,
+                        self.rng,
+                        self._max_active_extensions(),
+                    )
+                    if target_tuple is None and bass_str != "0":
+                        target_tuple = walk_extension_trie_target(
+                            target_trie,
+                            "0",
+                            state_hist.ext_prev_str,
+                            target_slot,
+                            target_value,
+                            self.params,
+                            self.rng,
+                            self._max_active_extensions(),
+                        )
+                        if target_tuple is not None:
+                            bass_str = "0"
+                            bass_interval = 0
+
+            if target_tuple is None and not dense_due:
+                dense_target = self._target_dense_extension(
+                    chosen_state, triad, quota
+                )
+                if dense_target is not None:
+                    minimum_active, dense_trie = dense_target
+                    target_tuple = walk_extension_trie_density(
+                        dense_trie,
+                        bass_str,
+                        state_hist.ext_prev_str,
+                        minimum_active,
+                        self.params,
+                        self.rng,
+                    )
+                    if target_tuple is None and bass_str != "0":
+                        target_tuple = walk_extension_trie_density(
+                            dense_trie,
+                            "0",
+                            state_hist.ext_prev_str,
+                            minimum_active,
+                            self.params,
+                            self.rng,
+                        )
+                        if target_tuple is not None:
+                            bass_str = "0"
+                            bass_interval = 0
+                    targeted_dense = target_tuple is not None
+
+            if target_tuple is not None:
+                seventh, ninth, eleventh, thirteenth = target_tuple
+                if not targeted_dense:
+                    targeted_extension_value = target_value
+            else:
+                trie_node_table, _level = select_extension_trie(
+                    chosen_state, triad, self.stage3, self.params, self.rng
+                )
+                seventh, ninth, eleventh, thirteenth = walk_extension_trie(
+                    trie_node_table,
+                    bass_str,
+                    state_hist.ext_prev_str,
+                    self.params,
+                    self.rng,
+                    self._max_active_extensions(),
+                )
+
+        root_pc = (root_interval + self.tonic_pc) % 12
+        bass_pc = (root_pc + bass_interval) % 12
+        root_name = PC_TO_NOTE[root_pc]
+        bass_name = PC_TO_NOTE[bass_pc]
+        harte = reconstruct_harte(
+            root_name,
+            triad,
+            bass_name,
+            seventh,
+            ninth,
+            eleventh,
+            thirteenth,
+        )
+        ev = {
+            "is_no_chord": False,
+            "root_interval": root_interval,
+            "triad": triad,
+            "bass_interval": bass_interval,
+            "seventh": seventh,
+            "ninth": ninth,
+            "eleventh": eleventh,
+            "thirteenth": thirteenth,
+            "root": root_name,
+            "bass": bass_name,
+            "harte": harte,
+            "duration_token": duration_token,
+            "duration_beats": duration_beats,
+            "duration_seconds": duration_seconds,
+            "time_start": current_time,
+            "time_end": current_time + duration_seconds,
+        }
+        if section is not None:
+            ev["section"] = section
+
+        state_hist.prev_states.append(chosen_state)
+        if len(state_hist.prev_states) > 2:
+            state_hist.prev_states.pop(0)
+        state_hist.bass_prev = bass_str
+        state_hist.ext_prev_str = "|".join((seventh, ninth, eleventh, thirteenth))
+        return ev, targeted_extension_value, targeted_dense
+
+    def _generate_structured(
+        self,
+        quota: Optional[GenerationQuota] = None,
+    ) -> List[dict]:
+        """Generate a macro-structured song (A/B/C sections) preserving 2nd-order Markov & exact quotas (Spec 21 §3)."""
+        if self.genre == "pop_rock":
+            form = list(self.rng.choice((
+                ("A", "A", "B", "A", "B", "C", "B"),
+                ("A", "B", "A", "B", "C", "B", "B"),
+                ("A", "A", "B", "B", "A", "B"),
+            )))
+        else:
+            base_form = self.rng.choice((
+                ("A", "A", "B", "A"),
+                ("A", "B", "A", "C"),
+            ))
+            repeats = 2 if self.num_chords < 80 else 3
+            form = list(base_form) * repeats
+
+        section_label_map = {"A": "verse", "B": "chorus", "C": "bridge"}
+        n_slots = len(form)
+        base_len = max(4, self.num_chords // n_slots)
+        section_counts = Counter(form)
+        unique_order = list(dict.fromkeys(form))
+        sec_lengths = {s: base_len for s in unique_order}
+        total_assigned = sum(sec_lengths[s] * section_counts[s] for s in unique_order)
+        diff = self.num_chords - total_assigned
+        slot_lengths = [sec_lengths[s] for s in form]
+        if diff != 0:
+            adj_idx = next(
+                (i for i, s in enumerate(form) if section_counts[s] == 1),
+                n_slots - 1,
+            )
+            slot_lengths[adj_idx] = max(4, slot_lengths[adj_idx] + diff)
+            res = self.num_chords - sum(slot_lengths)
+            step = 1 if res > 0 else -1
+            for i in range(abs(res)):
+                idx = (n_slots - 1 - i) % n_slots
+                if slot_lengths[idx] + step >= 2:
+                    slot_lengths[idx] += step
+
+        seconds_per_beat = 60.0 / self.bpm
+        prototypes: Dict[str, List[dict]] = {}
+        proto_states: Dict[str, List[str]] = {}
+        min_repeat_count = min(section_counts.values())
+        for sec in unique_order:
+            sec_len = max(slot_lengths[i] for i, s in enumerate(form) if s == sec)
+            # Bridge-first rare-chord placement: allow rare targeting in the least-repeated section (e.g. Bridge C, or B in AABA)
+            use_quota = quota if (quota is not None and section_counts[sec] == min_repeat_count) else None
+            sec_hist = TargetGenState()
+            sec_events: List[dict] = []
+            sec_states: List[str] = []
+            for t in range(sec_len):
+                targeted_triad = False
+                if t == 0:
+                    chosen_state = self._first_state()
+                else:
+                    ctx1 = sec_hist.prev_states[-1] if sec_hist.prev_states else None
+                    ctx2 = (
+                        f"{sec_hist.prev_states[-2]}|{sec_hist.prev_states[-1]}"
+                        if len(sec_hist.prev_states) >= 2
+                        else None
+                    )
+                    s1_key = (ctx1, ctx2)
+                    dist1 = self._stage1_dist_cache.get(s1_key)
+                    if dist1 is None:
+                        dist1 = stage1_distribution(ctx1, ctx2, self.stage1, self.params)
+                        self._stage1_dist_cache[s1_key] = dist1
+                    if not dist1:
+                        chosen_state = self._first_state()
+                    elif use_quota is not None:
+                        chosen_state, targeted_triad, _pending = self._target_state(
+                            dist1, ctx1, ctx2, use_quota
+                        )
+                        if chosen_state is None:
+                            chosen_state = weighted_choice(dist1, self.rng)
+                    else:
+                        chosen_state = weighted_choice(dist1, self.rng)
+                ev, targ_ext, targ_dense = self._build_chord_event(
+                    chosen_state,
+                    sec_hist,
+                    use_quota,
+                    seconds_per_beat,
+                    0.0,
+                    targeted_triad=targeted_triad,
+                    section=section_label_map.get(sec, "verse"),
+                )
+                sec_events.append(ev)
+                sec_states.append(chosen_state)
+                if use_quota is not None:
+                    use_quota.record(
+                        ev,
+                        targeted_triad=targeted_triad,
+                        targeted_extension=targ_ext,
+                    )
+                    if targeted_triad or targ_ext or targ_dense:
+                        use_quota.mark_target()
+            prototypes[sec] = sec_events
+            proto_states[sec] = sec_states
+
+        events: List[dict] = []
+        current_time = 0.0
+        l1_counts = self.stage1["level1"]["counts"]
+        seen_section_occurrences: Counter = Counter()
+
+        for slot_idx, sec in enumerate(form):
+            seen_section_occurrences[sec] += 1
+            occ_num = seen_section_occurrences[sec]
+            sec_len = slot_lengths[slot_idx]
+            proto = prototypes[sec][:sec_len]
+            p_states = proto_states[sec][:sec_len]
+            already_recorded_in_proto = (
+                quota is not None
+                and section_counts[sec] == min_repeat_count
+                and occ_num == 1
+            )
+            next_start_state = (
+                proto_states[form[slot_idx + 1]][0]
+                if slot_idx + 1 < len(form) and proto_states[form[slot_idx + 1]]
+                else None
+            )
+
+            for pos, (base_ev, st) in enumerate(zip(proto, p_states)):
+                ev = dict(base_ev)
+                ev["section"] = section_label_map.get(sec, "verse")
+                is_seam = (pos == len(proto) - 1 and next_start_state is not None and len(proto) >= 2)
+                if is_seam and l1_counts.get(st, {}).get(next_start_state, 0) <= 0:
+                    prev_st = p_states[pos - 1]
+                    prev2_st = p_states[pos - 2] if pos >= 2 else None
+                    ctx2 = f"{prev2_st}|{prev_st}" if prev2_st is not None else None
+                    bridged = sample_markov_bridge(
+                        prev_st, ctx2, next_start_state, self.stage1, self.params, self.rng
+                    )
+                    if bridged is not None:
+                        tmp_hist = TargetGenState(prev_states=[prev_st])
+                        ev, _, _ = self._build_chord_event(
+                            bridged,
+                            tmp_hist,
+                            None,
+                            seconds_per_beat,
+                            current_time,
+                            section=ev["section"],
+                        )
+                elif occ_num > 1 and sec == "B" and self.rng.random() < 0.15 and ev["triad"] not in ("1", "5"):
+                    tmp_hist = TargetGenState(prev_states=[st])
+                    ev, _, _ = self._build_chord_event(
+                        st,
+                        tmp_hist,
+                        None,
+                        seconds_per_beat,
+                        current_time,
+                        section=ev["section"],
+                    )
+                ev["time_start"] = current_time
+                ev["time_end"] = current_time + ev["duration_seconds"]
+                current_time = ev["time_end"]
+                events.append(ev)
+                if quota is not None and not already_recorded_in_proto:
+                    quota.record(ev)
+
+        return events
+
     def generate(self, quota: Optional[GenerationQuota] = None) -> List[dict]:
         if quota is not None and quota.genre != self.genre:
             raise ValueError(
                 f"quota genre {quota.genre!r} does not match generator genre {self.genre!r}"
             )
+        use_macro = (
+            self.macro_structure_rate > 0.0
+            and self.num_chords >= 24
+            and self.rng.random() < self.macro_structure_rate
+        )
+        if use_macro and quota is not None:
+            rem_events = max(1, quota.total_events - quota.position)
+            total_rem_targets = (
+                sum(quota.remaining("triad", k) for k in quota.triad_targets)
+                + sum(quota.remaining("extension", k) for k in quota.extension_targets)
+            )
+            # Safety valve: use flat targeted generation if remaining quota density is high or in the final 25% with overdue triads
+            if (total_rem_targets / rem_events > 0.25) or (
+                rem_events <= max(self.num_chords, int(0.25 * quota.total_events))
+                and any(quota.remaining("triad", k) > 0 for k in quota.triad_targets)
+            ):
+                use_macro = False
+        if use_macro:
+            return self._generate_structured(quota=quota)
         state_hist = TargetGenState()
         events: List[dict] = []
         current_time = 0.0
@@ -1315,6 +1720,7 @@ def generate_target_corpus(
     bimodal_natural_ratio: float = 0.0,
     slice_inversions: bool = False,
     sustained_inversion_rate: float = 0.02,
+    macro_structure_rate: float = 0.85,
 ) -> Dict[str, List[List[dict]]]:
     """Generate the quota-driven §08 corpus without mixing genre models.
 
@@ -1409,6 +1815,7 @@ def generate_target_corpus(
             duration_weights=duration_weights,
             sustained_inversion_rate=sustained_inversion_rate,
         )
+        generator.macro_structure_rate = float(macro_structure_rate)
         property_seed = (
             genre_seed + 7_919
             if genre_seed is not None
@@ -1659,6 +2066,12 @@ def parse_args():
         default=0.02,
         help="Probability of sustained first (/3) or second (/5) inversion chords on whole/half note durations. Default: 0.02.",
     )
+    parser.add_argument(
+        "--macro-structure-rate",
+        type=float,
+        default=0.85,
+        help="Fraction of songs generated with repeating A/B/C macro-structure and 2nd-order Markov bridge cadences (Spec 21 §3). Default: 0.85.",
+    )
     parser.add_argument("--dist-dir", default=_DEFAULT_DIST_DIR)
     parser.add_argument(
         "--out-dir",
@@ -1770,6 +2183,7 @@ def _main_impl(args: argparse.Namespace) -> None:
         bimodal_natural_ratio=args.bimodal_natural_ratio,
         slice_inversions=args.slice_inversions,
         sustained_inversion_rate=args.sustained_inversion_rate,
+        macro_structure_rate=args.macro_structure_rate,
     )
     print("Done.")
 

@@ -107,9 +107,9 @@ def test_harmonic_tracks_rest_while_percussion_is_unchanged():
     chord_track = ChordModule(seed=2).render(progression)
     assert chord_track.endswith("Rw")
     assert BassModule(seed=2).render(progression).endswith("Rw")
-    assert PercussionModule(seed=2, omission_probability=0).render(
+    assert PercussionModule(seed=2, omission_probability=0, no_chord_rest_policy=False).render(
         {**progression, "chords": [playable]}
-    ) == PercussionModule(seed=2, omission_probability=0).render(progression)
+    ) == PercussionModule(seed=2, omission_probability=0, no_chord_rest_policy=False).render(progression)
 
 
 def test_corpus_chord_vocabulary_ignores_no_chord_events(tmp_path):

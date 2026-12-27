@@ -24,7 +24,9 @@ struct MixConfig {
     bool production_fx = false;
     double eq_tilt_db = 0.0;
     bool power_chord_distortion = false;
-    double noise_floor_db = -120.0; // <= -100.0 disables noise floor (Spec 20 §4.1)
+    std::string amp_profile;        // "", "clean_crunch", "classic_rock", "high_gain_metal", "acoustic_dry"
+    std::string codec_profile;      // "", "clean", "vintage_lofi"
+    double noise_floor_db = -120.0; // <= -100.0 disables noise floor (Spec 20/21)
     std::string noise_floor_type;   // "", "pink", "tape"
     uint64_t noise_seed = 0;
     std::unordered_map<std::string, double> role_gains_db;

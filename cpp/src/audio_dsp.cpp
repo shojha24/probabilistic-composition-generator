@@ -638,33 +638,33 @@ void apply_lookahead_limiter(float* left, float* right, size_t n, int channels, 
 }
 
 // -----------------------------------------------------------------------------
-// Compand (Spec 20 §4.3: matches FFmpeg compand=attacks=0.01:decays=0.12:points=-80/-80|-36/-26|-24/-16|-12/-12|0/-8)
+// Compand (Spec 21 §2.2.A: matches FFmpeg compand=attacks=0.015:decays=0.14:points=-80/-80|-42/-38|-24/-18|-12/-12|0/-7)
 // -----------------------------------------------------------------------------
 
 void apply_bus_compand(float* left, float* right, size_t n, int channels, int sr) {
-    const double alpha_a = 1.0 - std::exp(-1.0 / (0.01 * sr));
-    const double alpha_r = 1.0 - std::exp(-1.0 / (0.12 * sr));
+    const double alpha_a = 1.0 - std::exp(-1.0 / (0.015 * sr));
+    const double alpha_r = 1.0 - std::exp(-1.0 / (0.14 * sr));
     double env = 0.0;
 
     auto transfer_db = [](double in_db) -> double {
         if (in_db <= -80.0) return in_db;
-        if (in_db <= -36.0) {
-            // (-80,-80) to (-36,-26): upward floor lift (+10 dB at -36 dB)
-            return -80.0 + (in_db + 80.0) * (54.0 / 44.0);
+        if (in_db <= -42.0) {
+            // (-80,-80) to (-42,-38): mild +4 dB upward floor lift
+            return -80.0 + (in_db + 80.0) * (42.0 / 38.0);
         }
         if (in_db <= -24.0) {
-            // (-36,-26) to (-24,-16): 1.2:1 gentle glue
-            return -26.0 + (in_db + 36.0) * (10.0 / 12.0);
+            // (-42,-38) to (-24,-18): 1.1:1 gentle glue
+            return -38.0 + (in_db + 42.0) * (20.0 / 18.0);
         }
         if (in_db <= -12.0) {
-            // (-24,-16) to (-12,-12): 3.0:1 compression
-            return -16.0 + (in_db + 24.0) * (4.0 / 12.0);
+            // (-24,-18) to (-12,-12): 2.0:1 compression
+            return -18.0 + (in_db + 24.0) * (6.0 / 12.0);
         }
         if (in_db <= 0.0) {
-            // (-12,-12) to (0,-8): 3.0:1 compression
-            return -12.0 + (in_db + 12.0) * (4.0 / 12.0);
+            // (-12,-12) to (0,-7): 2.4:1 compression
+            return -12.0 + (in_db + 12.0) * (5.0 / 12.0);
         }
-        return -8.0;
+        return -7.0;
     };
 
     for (size_t i = 0; i < n; ++i) {
@@ -1049,16 +1049,41 @@ FlacResult mix_and_encode_flac(
             Biquad lp = Biquad::lowpass(sr, 3500.0);
             lp.process_inplace(work.data(), work.size());
         } else if (s.role == "V0" && cfg.power_chord_distortion) {
-            Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
-            ls1.process_inplace(work.data(), work.size());
-            for (float& x : work) {
-                float c = std::max(-1.0f, std::min(1.0f, x));
-                x = 1.5f * c * (1.0f - (c * c) / 3.0f);
+            const std::string& amp = cfg.amp_profile.empty() ? std::string("classic_rock") : cfg.amp_profile;
+            if (amp == "acoustic_dry") {
+                // Clean / acoustic power chord bypass
+            } else if (amp == "clean_crunch") {
+                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -2.0);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    float c = std::max(-1.0f, std::min(1.0f, x));
+                    x = 1.2f * c * (1.0f - (c * c) * 0.25f);
+                }
+                Biquad hs = Biquad::highshelf(sr, 5500.0, -1.5);
+                hs.process_inplace(work.data(), work.size());
+            } else if (amp == "high_gain_metal") {
+                Biquad ls1 = Biquad::lowshelf(sr, 110.0, -3.5);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    x = std::tanh(2.5f * x);
+                }
+                Biquad scoop = Biquad::peaking(sr, 800.0, -3.0, 1.0);
+                Biquad lp = Biquad::lowpass(sr, 4200.0);
+                scoop.process_inplace(work.data(), work.size());
+                lp.process_inplace(work.data(), work.size());
+            } else {
+                // classic_rock (default)
+                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    float c = std::max(-1.0f, std::min(1.0f, x));
+                    x = 1.5f * c * (1.0f - (c * c) / 3.0f);
+                }
+                Biquad hs = Biquad::highshelf(sr, 5000.0, -2.5);
+                Biquad ls2 = Biquad::lowshelf(sr, 250.0, 1.0);
+                hs.process_inplace(work.data(), work.size());
+                ls2.process_inplace(work.data(), work.size());
             }
-            Biquad hs = Biquad::highshelf(sr, 5000.0, -2.5);
-            Biquad ls2 = Biquad::lowshelf(sr, 250.0, 1.0);
-            hs.process_inplace(work.data(), work.size());
-            ls2.process_inplace(work.data(), work.size());
         }
 
         const size_t n = work.size();
@@ -1147,19 +1172,19 @@ FlacResult mix_and_encode_flac(
         }
     }
 
-    // Studio Production FX (Spec 20 §4.2-4.3 calibrated: 140Hz low-shelf trim, 600Hz mid-band body bell, 1800Hz presence shelf, EQ tilt, tape saturation, commercial bus compand)
+    // Studio Production FX (Spec 21 §2.2.C: 140Hz -3.0dB low-shelf, 600Hz +2.5dB mid bell, 1800Hz +2.0dB high-shelf, EQ tilt, tape saturation, eased bus compand)
     if (cfg.production_fx) {
         {
-            Biquad sub_l = Biquad::lowshelf(sr, 140.0, -3.5);
-            Biquad mid_l = Biquad::peaking(sr, 600.0, 3.5, 0.65);
-            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 3.0);
+            Biquad sub_l = Biquad::lowshelf(sr, 140.0, -3.0);
+            Biquad mid_l = Biquad::peaking(sr, 600.0, 2.5, 0.65);
+            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 2.0);
             sub_l.process_inplace(left.data(), max_len);
             mid_l.process_inplace(left.data(), max_len);
             pres_l.process_inplace(left.data(), max_len);
             if (cfg.channels == 2) {
-                Biquad sub_r = Biquad::lowshelf(sr, 140.0, -3.5);
-                Biquad mid_r = Biquad::peaking(sr, 600.0, 3.5, 0.65);
-                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 3.0);
+                Biquad sub_r = Biquad::lowshelf(sr, 140.0, -3.0);
+                Biquad mid_r = Biquad::peaking(sr, 600.0, 2.5, 0.65);
+                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 2.0);
                 sub_r.process_inplace(right.data(), max_len);
                 mid_r.process_inplace(right.data(), max_len);
                 pres_r.process_inplace(right.data(), max_len);
@@ -1188,6 +1213,20 @@ FlacResult mix_and_encode_flac(
             }
         }
         apply_bus_compand(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz);
+    }
+
+    // Optional vintage_lofi bandwidth profile (Spec 21 §5.1.A)
+    if (cfg.codec_profile == "vintage_lofi") {
+        Biquad hp_l = Biquad::highpass(sr, 60.0);
+        Biquad lp_l = Biquad::lowpass(sr, 7500.0);
+        hp_l.process_inplace(left.data(), max_len);
+        lp_l.process_inplace(left.data(), max_len);
+        if (cfg.channels == 2) {
+            Biquad hp_r = Biquad::highpass(sr, 60.0);
+            Biquad lp_r = Biquad::lowpass(sr, 7500.0);
+            hp_r.process_inplace(right.data(), max_len);
+            lp_r.process_inplace(right.data(), max_len);
+        }
     }
 
     // Two-pass EBU R128 loudness normalization + post-loudnorm noise floor + true-peak limiter

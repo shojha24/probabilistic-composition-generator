@@ -850,6 +850,7 @@ def enumerate_melody_candidates(
     next_target_midi: int | None = None,
     duration_sixteenths: float | None = None,
     realized_voicing: Any | None = None,
+    metric_strength: str | None = None,
 ) -> tuple[MelodyCandidate, ...]:
     """Build a bounded candidate pool for one source event."""
     song = _song(progression)
@@ -868,7 +869,11 @@ def enumerate_melody_candidates(
         if duration_sixteenths is not None
         else ends[event_index] - starts[event_index]
     )
-    metric = _metric_strength(starts[event_index])
+    metric = (
+        metric_strength
+        if metric_strength is not None
+        else _metric_strength(starts[event_index])
+    )
     if event.is_no_chord:
         return (
             MelodyCandidate(
@@ -1024,6 +1029,23 @@ def enumerate_melody_candidates(
                     target_pc if midi is not None else None,
                     (),
                 ))
+
+    # Spec 21 §4.1: Weak/off-beat melodic blue/passing tones (b7, 9, 4) over plain maj/min triads
+    if (
+        song.genre == "pop_rock"
+        and event.triad in ("major", "minor")
+        and event.seventh == "N"
+        and metric in ("weak", "offbeat")
+    ):
+        ev_root_pc = (song.tonic_pc + event.root_interval) % 12
+        max_chord_w = max((item[4] for item in raw), default=1.0)
+        blue_weight = max(0.5, 0.88 * max_chord_w)
+        for offset in (10, 2, 5):  # b7, 9, 4
+            blue_pc = (ev_root_pc + offset) % 12
+            if blue_pc in active_pcs:
+                continue
+            for midi in _nearest_legal_pitches(blue_pc, profile_obj, previous_midi):
+                raw.append((midi, "passing", None, "blue_passing", blue_weight, None, ()))
 
     if previous_midi is not None:
         raw.append((
@@ -1879,6 +1901,7 @@ def generate_melody(
             config,
             local_key=context_for(slot.onset),
             duration_sixteenths=slot.duration,
+            metric_strength=slot.metric_strength,
             realized_voicing=(
                 realized_voicings[slot.event_index]
                 if realized_voicings is not None

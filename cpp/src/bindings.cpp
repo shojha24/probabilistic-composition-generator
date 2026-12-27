@@ -44,7 +44,9 @@ NB_MODULE(pcg_native, m) {
            bool power_chord_distortion,
            double noise_floor_db,
            const std::string& noise_floor_type,
-           uint64_t noise_seed) {
+           uint64_t noise_seed,
+           const std::string& amp_profile,
+           const std::string& codec_profile) {
             MixConfig cfg;
             cfg.sample_rate_hz = sample_rate_hz;
             cfg.bit_depth = bit_depth;
@@ -57,6 +59,8 @@ NB_MODULE(pcg_native, m) {
             cfg.production_fx = production_fx;
             cfg.eq_tilt_db = eq_tilt_db;
             cfg.power_chord_distortion = power_chord_distortion;
+            cfg.amp_profile = amp_profile;
+            cfg.codec_profile = codec_profile;
             cfg.noise_floor_db = noise_floor_db;
             cfg.noise_floor_type = noise_floor_type;
             cfg.noise_seed = noise_seed;
@@ -85,7 +89,9 @@ NB_MODULE(pcg_native, m) {
         nb::arg("power_chord_distortion") = false,
         nb::arg("noise_floor_db") = -120.0,
         nb::arg("noise_floor_type") = "",
-        nb::arg("noise_seed") = 0
+        nb::arg("noise_seed") = 0,
+        nb::arg("amp_profile") = "",
+        nb::arg("codec_profile") = ""
     );
 
     m.def("mix_stems_batch",
@@ -120,6 +126,12 @@ NB_MODULE(pcg_native, m) {
                 }
                 if (mc.contains("noise_seed") && !mc["noise_seed"].is_none()) {
                     j.mix_config.noise_seed = nb::cast<uint64_t>(mc["noise_seed"]);
+                }
+                if (mc.contains("amp_profile") && !mc["amp_profile"].is_none()) {
+                    j.mix_config.amp_profile = nb::cast<std::string>(mc["amp_profile"]);
+                }
+                if (mc.contains("codec_profile") && !mc["codec_profile"].is_none()) {
+                    j.mix_config.codec_profile = nb::cast<std::string>(mc["codec_profile"]);
                 }
 
                 jobs.push_back(std::move(j));
@@ -210,6 +222,12 @@ NB_MODULE(pcg_native, m) {
                 }
                 if (mc.contains("noise_seed") && !mc["noise_seed"].is_none()) {
                     j.mix_config.noise_seed = nb::cast<uint64_t>(mc["noise_seed"]);
+                }
+                if (mc.contains("amp_profile") && !mc["amp_profile"].is_none()) {
+                    j.mix_config.amp_profile = nb::cast<std::string>(mc["amp_profile"]);
+                }
+                if (mc.contains("codec_profile") && !mc["codec_profile"].is_none()) {
+                    j.mix_config.codec_profile = nb::cast<std::string>(mc["codec_profile"]);
                 }
 
                 jobs.push_back(std::move(j));

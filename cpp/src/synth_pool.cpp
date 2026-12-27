@@ -140,8 +140,11 @@ int sf_concurrency_cap(const std::string& sf_path, int num_workers) {
     std::error_code ec;
     auto sz = std::filesystem::file_size(sf_path, ec);
     if (ec) return num_workers;
+    if (sz > 600ULL * 1024ULL * 1024ULL) {
+        return 1; // e.g. Musyng_Kite.sf2 (~930 MB)
+    }
     if (sz > 200ULL * 1024ULL * 1024ULL) {
-        return std::min(num_workers, 2); // e.g. MuseScore_General_Full.sf2 (467 MB)
+        return std::min(num_workers, 2); // e.g. MuseScore_General_Full.sf2 (467 MB), FatBoy (316 MB)
     }
     if (sz > 50ULL * 1024ULL * 1024ULL) {
         return std::min(num_workers, 4); // e.g. FluidR3_GM.sf2 (142 MB)
