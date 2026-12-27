@@ -168,12 +168,12 @@ DEFAULT_DURATION_WEIGHTS = {
 }
 GENRE_DURATION_WEIGHTS = {
     "pop_rock": {
-        "ww": 0.02, "w.": 0.03, "w": 0.60, "h.": 0.05,
-        "h": 0.20, "q.": 0.05, "q": 0.05,
+        "ww": 0.12, "w.": 0.06, "w": 0.57, "h.": 0.04,
+        "h": 0.15, "q.": 0.03, "q": 0.03,
     },
     "jazz": {
-        "ww": 0.01, "w.": 0.01, "w": 0.30, "h.": 0.08,
-        "h": 0.40, "q.": 0.05, "q": 0.15,
+        "ww": 0.04, "w.": 0.04, "w": 0.45, "h.": 0.07,
+        "h": 0.30, "q.": 0.04, "q": 0.06,
     },
 }
 GENRE_LABEL_DIRS: Dict[str, str] = {
@@ -377,6 +377,52 @@ def _apply_self_transition_discount(dist: Dict[str, float], self_state: str, del
     for k, v in others.items():
         out[k] = v + removed * (v / other_total)
     return out
+
+
+def sample_markov_bridge(
+    ctx1: Optional[str],
+    ctx2: Optional[str],
+    target_next: str,
+    stage1: dict,
+    params: GenParams,
+    rng: random.Random,
+) -> Optional[str]:
+    """Sample an attested 2-step Markov bridge state c between (ctx1, ctx2) and target_next (Spec 21 §3.2.C).
+
+    Scores each attested successor c of (ctx1, ctx2) that also has an attested
+    transition c -> target_next by:
+        P_Stage1(c | ctx1, ctx2) * P_Stage1(target_next | ctx2_next, c)
+    Returns None if no attested bridge exists.
+    """
+    if ctx1 is None or not target_next:
+        return None
+    l1_counts = stage1["level1"]["counts"]
+    local_succ = l1_counts.get(ctx1, {})
+    if not local_succ:
+        return None
+    dist_c = stage1_distribution(ctx1, ctx2, stage1, params)
+    if not dist_c:
+        return None
+
+    bridge_weights: Dict[str, float] = {}
+    for cand, count_in in local_succ.items():
+        if count_in <= 0:
+            continue
+        out_counts = l1_counts.get(cand, {})
+        if out_counts.get(target_next, 0) <= 0:
+            continue
+        p_in = dist_c.get(cand, 0.0)
+        if p_in <= 0.0:
+            continue
+        next_ctx2 = f"{ctx1}|{cand}"
+        dist_out = stage1_distribution(cand, next_ctx2, stage1, params)
+        p_out = dist_out.get(target_next, 0.0)
+        if p_out > 0.0:
+            bridge_weights[cand] = p_in * p_out
+
+    if not bridge_weights:
+        return None
+    return weighted_choice(bridge_weights, rng)
 
 
 def _attested_transition_counts(
@@ -700,8 +746,15 @@ def apply_no_chord_filter(
     mode: str = "exact",
     seed: int | None = None,
     eligible_predicate=None,
+    span_range: Optional[Tuple[int, int]] = None,
 ) -> List[List[dict]]:
-    """Replace eligible timed events with canonical Harte ``N`` records."""
+    """Replace eligible timed events with canonical Harte ``N`` records.
+
+    When ``span_range=(min_span, max_span)`` is provided with ``max_span > 1``
+    and ``mode == 'exact'``, eligible events are grouped into contiguous
+    multi-event ``N`` spans (e.g. 2-3 bars, ~3.5-5.0s) before falling back to
+    single eligible events to hit the exact target count.
+    """
     if not isinstance(rate, (int, float)) or isinstance(rate, bool) or not 0 <= rate <= 1:
         raise ValueError("no-chord rate must be between 0 and 1")
     if mode not in {"exact", "probabilistic"}:
@@ -722,7 +775,48 @@ def apply_no_chord_filter(
                 f"requested {target} no-chord events at rate {rate}, "
                 f"but only {len(candidates)} eligible events are available"
             )
-        selected = set(_no_chord_rng(seed).sample(candidates, target))
+        rng = _no_chord_rng(seed)
+        if span_range is not None and span_range[1] > 1 and target > 0:
+            min_span = max(1, int(span_range[0]))
+            max_span = max(min_span, int(span_range[1]))
+            candidate_set = set(candidates)
+            # Collect maximal contiguous runs of eligible indices per song
+            runs: List[Tuple[int, int, int]] = []  # (song_idx, start_idx, length)
+            for s_idx, song in enumerate(result):
+                i = 0
+                n = len(song)
+                while i < n:
+                    if (s_idx, i) in candidate_set:
+                        j = i
+                        while j < n and (s_idx, j) in candidate_set:
+                            j += 1
+                        if j - i >= min_span:
+                            runs.append((s_idx, i, j - i))
+                        i = j
+                    else:
+                        i += 1
+            rng.shuffle(runs)
+            selected: set[Tuple[int, int]] = set()
+            for s_idx, start_idx, run_len in runs:
+                if len(selected) >= target:
+                    break
+                remaining = target - len(selected)
+                if remaining < min_span:
+                    break
+                span_len = min(rng.randint(min_span, max_span), run_len, remaining)
+                # Prefer start/end of run (intros/outros) or random offset inside run
+                max_offset = run_len - span_len
+                if start_idx == 0 and rng.random() < 0.5:
+                    offset = 0
+                else:
+                    offset = rng.randint(0, max_offset) if max_offset > 0 else 0
+                for k in range(start_idx + offset, start_idx + offset + span_len):
+                    selected.add((s_idx, k))
+            if len(selected) < target:
+                remaining_candidates = [c for c in candidates if c not in selected]
+                selected.update(rng.sample(remaining_candidates, target - len(selected)))
+        else:
+            selected = set(rng.sample(candidates, target))
     else:
         if rate == 0:
             selected = set()

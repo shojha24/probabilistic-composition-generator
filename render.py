@@ -316,6 +316,44 @@ def _melody_collapse_probability(value: float | int) -> float:
     return float(value)
 
 
+def _bass_inclusion_plan(
+    files: list[tuple[int, Path, bytes, dict, Path]],
+    bass_percent: float,
+    seed: int,
+) -> list[bool]:
+    """Deterministically select bass-present vs bass-absent songs (Spec 20 §3.2)."""
+    file_count = len(files)
+    bass_percent = _percentage(bass_percent, "bass_percent")
+    if file_count == 0 or bass_percent >= 100.0:
+        return [True] * file_count
+
+    eligible: list[int] = []
+    for ordinal, (_source_id, _path, _raw, progression, _source_dir) in enumerate(files):
+        chords = progression.get("chords", ())
+        non_n = [
+            c for c in chords
+            if not c.get("is_no_chord", c.get("harte") == "N")
+        ]
+        if not non_n:
+            continue
+        unison_count = sum(1 for c in non_n if c.get("triad") == "1")
+        if unison_count * 2 >= len(non_n):
+            # Never drop bass on unison-heavy songs
+            continue
+        eligible.append(ordinal)
+
+    absent_target = min(
+        len(eligible),
+        max(0, math.floor(file_count * (100.0 - bass_percent) / 100.0 + 0.5)),
+    )
+    ranked = sorted(
+        eligible,
+        key=lambda ordinal: (derive_seed(seed, "bass-inclusion", ordinal), ordinal),
+    )
+    absent_set = set(ranked[:absent_target])
+    return [ordinal not in absent_set for ordinal in range(file_count)]
+
+
 def _percussion_inclusion_plan(
     file_count: int,
     inclusion_percent: float,
@@ -442,6 +480,7 @@ def _render_command(
     melody_percent: float = 70.0,
     melody_collapse_probability: float = 0.25,
     melody_decoder: str = "sequence_beam",
+    bass_percent: float = 100.0,
 ) -> str:
     percussion_percent = _percussion_inclusion_percent(percussion_percent)
     command = [
@@ -449,6 +488,8 @@ def _render_command(
         "--out", output, "--mode", mode, "--seed", str(seed),
         "--percussion-percent", f"{percussion_percent:g}",
     ]
+    if bass_percent < 100.0:
+        command.extend(["--bass-percent", f"{bass_percent:g}"])
     if melody_condition != "none":
         command.extend([
             "--melody-condition", melody_condition,
@@ -669,6 +710,7 @@ def _render_progression(
     *,
     preferred_family: str | None = None,
     voicer_order: list[str] | tuple[str, ...] | None = None,
+    bass_included: bool = True,
     percussion_percent: float | int | None = None,
     percussion_included: bool | None = None,
     melody_condition: str = "none",
@@ -696,26 +738,31 @@ def _render_progression(
         and not isinstance(percussion_included, bool)
     ):
         raise ValueError("percussion_included must be a boolean or None")
+    if not isinstance(bass_included, bool):
+        raise ValueError("bass_included must be a boolean")
     chord_module = ChordModule(mode=mode, seed=seed)
     if voicer_order is not None:
         chord_track = chord_module.render(
             progression,
-            bass_module_active=True,
+            bass_module_active=bass_included,
             voicer_order=voicer_order,
         )
     else:
         chord_track = chord_module.render(
             progression,
             preferred_family=preferred_family,
-            bass_module_active=True,
+            bass_module_active=bass_included,
         )
     bass_module = BassModule(seed=seed)
-    bass_track = bass_module.render(
-        progression,
-        pad_instrument=chord_module.selected_instrument,
-        pad_mode=mode == "pads",
-        chord_midis=chord_module.last_voiced_midis,
-    )
+    if bass_included:
+        bass_track = bass_module.render(
+            progression,
+            pad_instrument=chord_module.selected_instrument,
+            pad_mode=mode == "pads",
+            chord_midis=chord_module.last_voiced_midis,
+        )
+    else:
+        bass_track = bass_module.render_rests(progression)
     percussion_module = PercussionModule(
         seed=seed,
         omission_probability=(
@@ -837,6 +884,10 @@ def _render_progression(
         "instrument_program": chord_module.last_instrument_program,
         "bass_instrument": bass_module.last_instrument.name,
         "bass_program": bass_module.last_instrument.program,
+        "bass_module_active": bass_included,
+        "bass_absent": not bass_included,
+        "bass_anchor_verified": chord_module.last_bass_anchor_verified,
+        "bass_anchor_added_count": chord_module.last_bass_anchor_added_count,
         "pad_collapse": bass_module.collapsed_to_pad,
         "voicing_summary": _voicing_summary(chord_module),
         "render_mode": mode,
@@ -1245,6 +1296,7 @@ def render_directory(
     *,
     arpeggio_percent: float | None = None,
     pad_percent: float | None = None,
+    bass_percent: float = 100.0,
     percussion_percent: float | int | None = None,
     melody_condition: str = "none",
     melody_profile: str = "lead-high-sparse",
@@ -1309,6 +1361,12 @@ def render_directory(
         arpeggio_percent,
         pad_percent,
     )
+    bass_inclusion_percent = _percentage(bass_percent, "bass_percent")
+    bass_inclusion_plan = _bass_inclusion_plan(
+        files,
+        bass_inclusion_percent,
+        seed,
+    )
     percussion_inclusion_percent = _percussion_inclusion_percent(
         percussion_percent
     )
@@ -1361,15 +1419,24 @@ def render_directory(
                 batch = files[batch_start:batch_start + workers]
                 projected_counts = Counter(voicer_counts)
                 voicer_orders = []
-                for (
+                for offset_i, (
                     _source_id, _path, _raw, progression, _source_dir
-                ) in batch:
+                ) in enumerate(batch):
                     genre = progression.get("genre")
                     order = _voicer_order(
                         genre,
                         projected_counts,
                         _preferred_family(progression),
                     )
+                    if not bass_inclusion_plan[batch_start + offset_i]:
+                        # Prefer piano/guitar over synth for bass-absent arrangements (Spec 20 §3.2)
+                        acoustic_order = [
+                            v for v in order if _voicer_family(v) in ("piano", "guitar")
+                        ]
+                        synth_order = [
+                            v for v in order if _voicer_family(v) not in ("piano", "guitar")
+                        ]
+                        order = acoustic_order + synth_order
                     projected_counts[order[0]] += 1
                     voicer_orders.append(order)
                 render_args = (
@@ -1382,6 +1449,9 @@ def render_directory(
                         percussion_inclusion_percent,
                         percussion_inclusion_plan[batch_start + offset],
                         {
+                            "bass_included": bass_inclusion_plan[
+                                batch_start + offset
+                            ],
                             "melody_condition": melody_condition,
                             "melody_profile": melody_profile_plan_values[
                                 batch_start + offset
@@ -1503,11 +1573,15 @@ def render_directory(
                                 seed, "sound-design", index
                             ),
                         },
+                        "bass_module_active": bool(result["bass_module_active"]),
+                        "bass_absent": bool(result["bass_absent"]),
+                        "bass_anchor_verified": bool(result["bass_anchor_verified"]),
+                        "bass_anchor_added_count": int(result["bass_anchor_added_count"]),
                         "condition_id": condition or "all_roles",
                         "selected_roles": list(selected_roles),
                         "role_presence": {
                             "V0": True,
-                            "V1": True,
+                            "V1": bool(result["bass_module_active"]),
                             "V2": bool(result["melody_included"]),
                             "V9": bool(result["percussion_included"]),
                         },
@@ -1545,6 +1619,7 @@ def render_directory(
         effective_config = {
             "condition": condition or "all_roles",
             "render_mode": effective_mode,
+            "bass_percent": bass_inclusion_percent,
             "percussion_percent": percussion_inclusion_percent,
             "melody_condition": melody_condition,
             "melody_percent": melody_percent,
@@ -1566,6 +1641,7 @@ def render_directory(
                 melody_percent,
                 melody_collapse_probability,
                 melody_decoder,
+                bass_percent=bass_inclusion_percent,
             ),
             "seed": seed,
             "source_dir": source_dirs[0] if len(source_dirs) == 1 else None,
@@ -1605,6 +1681,9 @@ def render_directory(
             "render_mode_targets": (
                 render_mode_targets if effective_mode == "mixed" else None
             ),
+            "bass_inclusion_percent": bass_inclusion_percent,
+            "bass_included_count": sum(bass_inclusion_plan),
+            "bass_absent_count": len(bass_inclusion_plan) - sum(bass_inclusion_plan),
             "percussion_inclusion_percent": percussion_inclusion_percent,
             "percussion_inclusion_probability": (
                 percussion_inclusion_percent / 100.0
@@ -1847,6 +1926,16 @@ def main() -> None:
         help="Target percentage of songs rendered as pads.",
     )
     parser.add_argument(
+        "--bass-percent",
+        dest="bass_percent",
+        type=float,
+        default=100.0,
+        help=(
+            "Target percentage of songs with an active V1 bass track "
+            "(default: 100.0; production Spec 20 value: 85.0)."
+        ),
+    )
+    parser.add_argument(
         "--percussion-percent",
         "--percussion-percentage",
         "--percussion-inclusion-percent",
@@ -1975,6 +2064,7 @@ def main() -> None:
             args.mode,
             arpeggio_percent=args.arpeggio_percent,
             pad_percent=args.pad_percent,
+            bass_percent=args.bass_percent,
             percussion_percent=args.percussion_percent,
             melody_condition=args.melody_condition,
             melody_profile=args.melody_profile,

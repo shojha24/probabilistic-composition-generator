@@ -26,16 +26,16 @@ from voicing.types import ChordEvent
 
 
 def test_spec18_render_profile_rebalancing():
-    """Verify stem level gains are rebalanced per Spec 18 §2.3."""
+    """Verify stem level gains are rebalanced per v3 spectral tilt calibration."""
     gains = REFERENCE_RENDER_PROFILE["role_gains_db"]
     assert gains["V0"] == 0.0
-    assert gains["V1"] == 1.0   # Reduced from +3.0 dB to +1.0 dB
-    assert gains["V2"] == -1.0
-    assert gains["V9"] == -1.5  # Increased from -6.0 dB to -1.5 dB (stronger kick masking)
+    assert gains["V1"] == -0.5
+    assert gains["V2"] == -0.5
+    assert gains["V9"] == -1.0
 
     validated = _validate_profile(REFERENCE_RENDER_PROFILE)
-    assert validated["role_gains_db"]["V1"] == 1.0
-    assert validated["role_gains_db"]["V9"] == -1.5
+    assert validated["role_gains_db"]["V1"] == -0.5
+    assert validated["role_gains_db"]["V9"] == -1.0
 
 
 def test_spec18_v1_filter_and_split_band_reverb():
@@ -70,9 +70,8 @@ def test_spec18_v1_filter_and_split_band_reverb():
 
             cmd_str = " ".join(captured["command"])
 
-            # 1. V1 bass filter before summing: soft cubic saturation, lowshelf warmth, lowpass 3500Hz
+            # 1. V1 bass filter before summing: soft cubic saturation + lowpass 3500Hz (no +2dB sub boost)
             assert "val(0)-0.05*val(0)*val(0)*val(0)" in cmd_str
-            assert "lowshelf=f=120:g=2" in cmd_str
             assert "lowpass=f=3500" in cmd_str
 
             # 2. Split-band reverb: highpass=f=150 on the wet path before afir convolution
@@ -81,8 +80,8 @@ def test_spec18_v1_filter_and_split_band_reverb():
             assert "amix=inputs=2:weights=0.82 0.18" in cmd_str
 
             # 3. Stem gains
-            assert "volume=1dB" in cmd_str
-            assert "volume=-1.5dB" in cmd_str
+            assert "volume=-0.5dB" in cmd_str
+            assert "volume=-1dB" in cmd_str
 
     finally:
         audio_render.subprocess.run = orig_run

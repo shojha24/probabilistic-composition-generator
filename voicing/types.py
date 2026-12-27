@@ -70,6 +70,7 @@ class ChordEvent:
     harte: str = ""
     is_no_chord: bool = False
     duration_token: str = "w"
+    section: Optional[str] = None
 
     @staticmethod
     def from_dict(d: dict) -> "ChordEvent":
@@ -97,6 +98,7 @@ class ChordEvent:
             harte=d.get("harte", ""),
             is_no_chord=is_no_chord,
             duration_token=d.get("duration_token", "w"),
+            section=d.get("section"),
         )
 
     def chord_type(self) -> tuple:

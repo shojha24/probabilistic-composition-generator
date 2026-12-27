@@ -10,22 +10,53 @@ Assuming distributions have already been calculated:
 sudo apt update
 sudo apt install -y fluidsynth ffmpeg fluid-soundfont-gm musescore-general-soundfont-lossless
 
-# Setup multi-SoundFont ensemble directory (Spec 16 §3.1 & Spec 17 §3.3):
-# Populates ./soundfonts with distinct General MIDI SoundFonts:
-#   1. FluidR3_GM.sf2 (Full-frequency multi-sample GM default)
-#   2. MuseScore_General_Full.sf2 (High-fidelity multi-velocity orchestral/acoustic/vocal sample library)
-#   3. GeneralUser_GS.sf2 (Balanced GM/GS bank with warm Rhodes/pianos, guitars, and vocal pads)
-#   4. TimGM6mb.sf2 (Lightweight 90s digital rompler SoundFont)
+# Setup multi-SoundFont ensemble directory (Spec 16/17/21):
+# Populates ./soundfonts with distinct General MIDI SoundFonts (FluidR3_GM.sf2 retired to avoid duplicating MuseScore_General_Full.sf2):
+#   1. MuseScore_General_Full.sf2 — S. Christian Collins, Frank Wen, Michael Cowgill et al. (MIT / CC0 / PD)
+#   2. FatBoy-v0.786.sf2 — Chris Wadge & contributors (2018; free for any non-resale use)
+#   3. GeneralUser_GS.sf2 — S. Christian Collins (v2.0.3, 1997-2025; GeneralUser GS License v2.0)
+#   4. TimGM6mb.sf2 — Tim Brechbill (GPL-2.0)
+#   5. Musyng_Kite.sf2 (optional, once unpacked from Musyng_Kite.sfpack) — Musyng Kite contributors (Musical Artifacts)
 mkdir -p soundfonts
-ln -sf /usr/share/sounds/sf2/FluidR3_GM.sf2 soundfonts/FluidR3_GM.sf2
 ln -sf /usr/share/sounds/sf2/MuseScore_General_Full.sf2 soundfonts/MuseScore_General_Full.sf2
 curl -L -o soundfonts/GeneralUser_GS.sf2 "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2"
 curl -L -o soundfonts/TimGM6mb.sf2 "https://raw.githubusercontent.com/arbruijn/TimGM6mb/master/TimGM6mb.sf2"
+# FatBoy-v0.786.sf2 (https://fatboy.site/) and Musyng_Kite.sf2 (https://musical-artifacts.com/artifacts/1229) placed in ./soundfonts/
 
 # Verify tools and discovered SoundFonts:
 fluidsynth --version
 ffmpeg -version
 python3 -c 'from sound_design import resolve_soundfonts; sfs = resolve_soundfonts(soundfont_dir="soundfonts"); print(f"Found {len(sfs)} soundfonts:", [sf.name for sf in sfs])'
+```
+
+### SoundFont Attributions & Licenses
+
+Every SoundFont used in audio rendering is registered in `SOUNDFONT_ATTRIBUTIONS` ([sound_design.py](sound_design.py)) and automatically recorded in rendered audio manifests:
+
+| SoundFont | Author(s) | License | Source |
+| :--- | :--- | :--- | :--- |
+| **`MuseScore_General_Full.sf2`** (HQ v0.2.1) | S. Christian Collins, Frank Wen, Michael Cowgill, Amir Oosman & contributors | MIT (with CC0 drumline & Public Domain piano samples) | [MuseScore SoundFonts](https://musescore.org/en/handbook/3/soundfonts-and-sfz-files) |
+| **`FatBoy-v0.786.sf2`** | Chris Wadge & contributors (2018) | Free for any use (no resale of the SoundFont itself) | [fatboy.site](https://fatboy.site/) |
+| **`GeneralUser_GS.sf2`** (v2.0.3) | S. Christian Collins (1997–2025) | GeneralUser GS License v2.0 (free for private & commercial music creation) | [schristiancollins.com](https://schristiancollins.com/generaluser.php) |
+| **`TimGM6mb.sf2`** | Tim Brechbill | GPL-2.0 | [Debian `timgm6mb-soundfont`](https://packages.debian.org/timgm6mb-soundfont) |
+| **`Musyng_Kite.sf2`** *(unpacked from `.sfpack`)* | Musyng Kite contributors | Free / redistributable with attribution | [Musical Artifacts #1229](https://musical-artifacts.com/artifacts/1229) |
+| **`FluidR3_GM.sf2`** *(retired from active rotation; superseded by `MuseScore_General_Full.sf2`)* | Frank Wen (2000–2008); Toby Smithe (2008) | MIT | [Debian `fluid-soundfont-gm`](https://packages.debian.org/fluid-soundfont-gm) |
+
+### Switching Back to the Python Backend (`PCG_BACKEND`)
+
+By default (`PCG_BACKEND=auto`), all pipeline stages automatically use the compiled C++20 native extension (`pcg_native`) whenever it is available for the active Python interpreter. To revert to the legacy Python/Java/FFmpeg backend (e.g. for debugging or parity checks), set `PCG_BACKEND=python`:
+
+```bash
+# For an entire shell session:
+export PCG_BACKEND=python
+
+# Or per command:
+PCG_BACKEND=python python3 target_corpus_gen.py ...
+PCG_BACKEND=python python3 render.py ...
+PCG_BACKEND=python python3 tools/project_condition_corpus.py ...
+
+# To verify which backend is active (use PCG_BACKEND=native to fail loudly if pcg_native is missing):
+python3 -c "import pcg_backend; print(pcg_backend.resolve_backend())"
 ```
 
 ---
@@ -50,10 +81,12 @@ Empirical analysis and sim-to-real transfer benchmarks confirm that **5,000 song
 python3 target_corpus_gen.py \
   --target-events 500000 \
   --total-songs 5000 \
-  --pop-rock-ratio 0.65 \
-  --bimodal-natural-ratio 0.5 \
-  --triad-target-scale 3.0 \
-  --sustained-inversion-rate 0.10 \
+  --pop-rock-ratio 0.85 \
+  --bimodal-natural-ratio 0.60 \
+  --triad-target-scale 1.0 \
+  --sustained-inversion-rate 0.02 \
+  --no-chord-rate 0.045 \
+  --macro-structure-rate 0.85 \
   --slice-inversions \
   --debug \
   --seed 15001 \
@@ -65,6 +98,11 @@ python3 target_corpus_gen.py \
 
 - Renders V0 chords/arpeggios, V1 bass, V2 melody, V9 percussion.
 - 30% arpeggios / 70% pads; melody and percussion included in canonical master.
+- **Bass-Absent Arrangements (`--bass-percent 85`, Spec 20 §3.2)**:
+  - 15% of songs are rendered without a dedicated `V1` bass track (`bass_module_active=False`), preferentially on acoustic piano/guitar arrangements.
+  - Automatically enforces root retention (`voicing/rootless.py`), lowest-voice bass anchoring in `V0` (`min(V0.midi) % 12 == expected_bass_pc`), and beat-1 bass attacks in arpeggio mode.
+- **Metrically Grounded Bass Fidelity & Articulation (Spec 20 §§2–3)**:
+  - Chord-quality-aware walking bass intervals (`minor`/`dim`/`sus4`/`sus2`/`aug`), downbeat velocity accent with weak-beat attenuation, rhythmic root/octave pulses with legato/staccato gate-length diversity, and brief beat-4 pickups instead of 50/50 half-note 5th splits.
 - **Extended Bass Tessitura & Patch Prioritization (Spec 18 §3)**:
   - Explores E1 (MIDI 28) to G3 (MIDI 55) with 20% octave jitter to high walking/slap registers.
   - Prioritizes GM 33 (*electric-bass-finger*), GM 34 (*electric-bass-pick*), GM 32 (*acoustic-bass*), and GM 35 (*fretless-bass*), while deprecating plain synth/slap rompler patches.
@@ -86,6 +124,7 @@ python3 render.py \
   --mode mixed \
   --arpeggio-percent 30 \
   --pad-percent 70 \
+  --bass-percent 85 \
   --percussion-percent 100 \
   --melody-condition naturalistic \
   --melody-percent 100 \
@@ -107,8 +146,12 @@ python3 render.py \
   - **Bass Amp Drive & Cabinet Saturation**: FFmpeg filter on `V1` applies soft cubic saturation (`aeval='val(0)-0.05*val(0)^3'`), 120 Hz low-shelf warmth (`lowshelf=f=120:g=2.0`), and 3500 Hz low-pass filter (`lowpass=f=3500`) to remove harsh GM click noise.
   - **Stem Level Rebalancing**: `V0: 0.0 dB`, `V1: 1.0 dB` (down from +3.0 dB), `V2: -1.0 dB`, `V9: -1.5 dB` (up from -6.0 dB for realistic kick-bass masking).
   - **Stereo Spatialization**: `V1` and `V2` anchored dead-center; `V0` and `V9` receive subtle $\pm 20\%$ stereo panning in stereo profiles.
-- **Studio Production FX (`--production-fx`, default True)**:
-  - **Dynamic Bus Compression (`compand`)**: Moderate attack (20ms) and decay (150ms) for consistent RMS density.
+- **Studio Production FX (`--production-fx`, default True), Room/Tape Noise Floor (`--noise-floor`, default True) & Codec Augmentation (`--codec-aug`, default True, Spec 21)**:
+  - **Mid-Band Body / Presence Glue & Sub-Trim**: `-3.0 dB` low-shelf at `140 Hz`, `+2.5 dB` peaking bell at `600 Hz` (`Q = 0.65`), and `+2.0 dB` high-shelf at `1800 Hz`.
+  - **Calibrated Bus Compression (`compand`)**: `15 ms` attack / `140 ms` release (`-80/-80|-42/-38|-24/-18|-12/-12|0/-7`, `2.0:1–2.4:1` above `-24 dB`) targeting real 1,217 dynamic range (`std ≈ 0.146`) without pumping `N` segments.
+  - **Per-Song Room/Tape Noise Floor (`--noise-floor`)**: Deterministic post-loudnorm, pre-limiter `150 Hz` high-passed pink (60%) or `150–6500 Hz` band-limited tape (40%) ambient floor at `-58` to `-46 dBFS` RMS, paired with 50% silent / 30% sparse / 20% full-break percussion during `N` segments to preserve realistic `N`-frame loudness contrast (`Δ_N ≈ 0.25–0.30`).
+  - **Real Lossy Codec Round-Trip (`--codec-aug`)**: 65% lossless FLAC, 15% real FFmpeg `libmp3lame` (`96/128/160 kbps`), 10% real FFmpeg `aac` (`96/128 kbps`), and 10% `vintage_lofi` (`60–7500 Hz`).
+  - **Multi-Amp Power Chord Rotation**: 4 deterministic guitar amp profiles (`clean_crunch` 25%, `classic_rock` 35%, `high_gain_metal` 25%, `acoustic_dry` 15%).
   - **Analog Tape Saturation (`aeval`)**: Soft polynomial overdrive saturation (`val(0)-0.1*val(0)^3|val(1)-0.1*val(1)^3`) emulating vintage console tape harmonics.
   - **Spectral EQ Tilt Jitter**: Randomized high/low-shelf tilt ($\pm 1.5$ to $3.0\text{ dB}$ around 1.5 kHz) preventing Conformer over-indexing.
   - **True Peak Limiting & Loudness Normalization**: Mastered to $-18\text{ LUFS}$ with $-1.0\text{ dBTP}$ ceiling.
@@ -124,7 +167,7 @@ python3 render.py \
 
 ```bash
 SOUNDFONT_DIR="./soundfonts"
-FALLBACK_SOUNDFONT="./soundfonts/FluidR3_GM.sf2"
+FALLBACK_SOUNDFONT="./soundfonts/MuseScore_General_Full.sf2"
 
 python3 tools/project_condition_corpus.py \
   --canonical ./gen/acr-canonical-5k-all-roles.txt \
@@ -140,7 +183,9 @@ python3 tools/project_condition_corpus.py \
   --reverb \
   --detune-cents 25.0 \
   --production-fx \
-  --power-chord-distortion
+  --power-chord-distortion \
+  --noise-floor \
+  --codec-aug
 ```
 
 ### Step 4: Extract CQT Features & Pretrain ChordFormer

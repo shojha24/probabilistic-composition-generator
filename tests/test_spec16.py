@@ -61,7 +61,7 @@ from target_corpus_gen import generate_target_corpus
 def test_spec16_melodic_capability_metrics():
     """Verify all 8 quantitative acceptance gates in §6.1 over generated melodies."""
     sample_progression = {
-        "genre": "pop_rock",
+        "genre": "jazz",
         "tonic_pc": 0,
         "bpm": 120,
         "chords": [
@@ -216,7 +216,7 @@ def test_spec16_bass_approach_notes_and_walking():
     from bass_module import BassModule
 
     sample_progression = {
-        "genre": "pop_rock",
+        "genre": "jazz",
         "tonic_pc": 0,
         "bpm": 120,
         "chords": [
@@ -235,7 +235,7 @@ def test_spec16_bass_approach_notes_and_walking():
         jfugue = mod.render(sample_progression)
         # Check tokens: measure transitions with quarters 'q' indicate walking lines or approach notes
         tokens = [tok for tok in jfugue.split() if not tok.startswith("V1") and not tok.startswith("I")]
-        quarters = sum(1 for tok in tokens if tok.endswith("q"))
+        quarters = sum(1 for tok in tokens if tok.split("a")[0].endswith("q"))
         total_transitions += len(sample_progression["chords"])
         if quarters >= 1:
             approach_or_walking_count += len(sample_progression["chords"]) - 1

@@ -32,6 +32,7 @@ struct FluidApi {
     int (*player_add)(void*, const char*) = nullptr;
     int (*player_add_mem)(void*, const void*, size_t) = nullptr;
     int (*player_play)(void*) = nullptr;
+    int (*player_stop)(void*) = nullptr;
     int (*player_get_status)(void*) = nullptr;
 
     static const FluidApi& get() {
@@ -55,6 +56,7 @@ struct FluidApi {
             a.player_add = reinterpret_cast<int(*)(void*, const char*)>(dlsym(a.handle, "fluid_player_add"));
             a.player_add_mem = reinterpret_cast<int(*)(void*, const void*, size_t)>(dlsym(a.handle, "fluid_player_add_mem"));
             a.player_play = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_play"));
+            a.player_stop = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_stop"));
             a.player_get_status = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_get_status"));
             if (!a.new_settings || !a.new_synth || !a.sfload || !a.write_float || !a.new_player) {
                 throw std::runtime_error("Missing symbols in libfluidsynth");
@@ -100,10 +102,14 @@ void synthesize_stem(
     out_right.clear();
     out_mono.clear();
 
-    while (api.player_get_status(player) == kFluidPlayerPlaying) {
+    // Safety cap (15 minutes max per stem) so a stuck player can never OOM.
+    const int max_play_blocks = std::max(1, (sample_rate_hz * 900) / kBlock);
+    int play_blocks = 0;
+    while (api.player_get_status(player) == kFluidPlayerPlaying && play_blocks < max_play_blocks) {
         api.write_float(synth, kBlock, blk_l, 0, 1, blk_r, 0, 1);
         out_left.insert(out_left.end(), blk_l, blk_l + kBlock);
         out_right.insert(out_right.end(), blk_r, blk_r + kBlock);
+        ++play_blocks;
     }
 
     // Tail decay matching FluidSynth -F (until voices silent or max 3s)
@@ -121,6 +127,7 @@ void synthesize_stem(
         out_right.insert(out_right.end(), blk_r, blk_r + kBlock);
     }
 
+    if (api.player_stop) api.player_stop(player);
     api.delete_player(player);
 
     out_mono.resize(out_left.size());
@@ -133,8 +140,11 @@ int sf_concurrency_cap(const std::string& sf_path, int num_workers) {
     std::error_code ec;
     auto sz = std::filesystem::file_size(sf_path, ec);
     if (ec) return num_workers;
+    if (sz > 600ULL * 1024ULL * 1024ULL) {
+        return 1; // e.g. Musyng_Kite.sf2 (~930 MB)
+    }
     if (sz > 200ULL * 1024ULL * 1024ULL) {
-        return std::min(num_workers, 2); // e.g. MuseScore_General_Full.sf2 (467 MB)
+        return std::min(num_workers, 2); // e.g. MuseScore_General_Full.sf2 (467 MB), FatBoy (316 MB)
     }
     if (sz > 50ULL * 1024ULL * 1024ULL) {
         return std::min(num_workers, 4); // e.g. FluidR3_GM.sf2 (142 MB)
@@ -191,10 +201,17 @@ std::vector<SongAudioOutput> render_audio_batch_native(
         void* settings = nullptr;
         void* synth = nullptr;
         int cur_group = -1;
+        int songs_on_synth = 0;
+        // Recycle fluid_synth_t every 100 songs so FluidSynth's 32-bit internal
+        // sample tick counter (synth->ticks) can never wrap around UINT32_MAX
+        // (~350-400 songs at 22050 Hz x 4 stems), which causes fluid_player to
+        // spin forever and OOM.
+        constexpr int kMaxSongsPerSynth = 100;
 
         auto close_synth = [&]() {
             if (synth) { api.delete_synth(synth); synth = nullptr; }
             if (settings) { api.delete_settings(settings); settings = nullptr; }
+            songs_on_synth = 0;
         };
 
         // Pre-allocate stem buffers once per worker thread (~200s @ 22050 Hz)
@@ -267,17 +284,24 @@ std::vector<SongAudioOutput> render_audio_batch_native(
 
                 if (next_group < 0 || abort_all) break;
 
+                if (synth && songs_on_synth >= kMaxSongsPerSynth) {
+                    close_synth();
+                }
+
                 if (!synth) {
                     const auto& g = groups[next_group];
                     settings = api.new_settings();
                     api.settings_setnum(settings, "synth.sample-rate", static_cast<double>(g.sr));
                     api.settings_setint(settings, "synth.cpu-cores", 1);
+                    api.settings_setint(settings, "synth.polyphony", 512);
                     synth = api.new_synth(settings);
                     if (!synth) throw std::runtime_error("new_fluid_synth failed");
                     if (api.sfload(synth, g.sf.c_str(), 1) < 0) {
                         throw std::runtime_error("fluid_synth_sfload failed: " + g.sf);
                     }
+                    songs_on_synth = 0;
                 }
+                ++songs_on_synth;
 
                 const SongAudioJob& job = jobs[job_idx];
                 SongAudioOutput out;

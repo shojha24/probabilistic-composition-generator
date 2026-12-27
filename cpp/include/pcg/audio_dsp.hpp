@@ -24,6 +24,11 @@ struct MixConfig {
     bool production_fx = false;
     double eq_tilt_db = 0.0;
     bool power_chord_distortion = false;
+    std::string amp_profile;        // "", "clean_crunch", "classic_rock", "high_gain_metal", "acoustic_dry"
+    std::string codec_profile;      // "", "clean", "vintage_lofi"
+    double noise_floor_db = -120.0; // <= -100.0 disables noise floor (Spec 20/21)
+    std::string noise_floor_type;   // "", "pink", "tape"
+    uint64_t noise_seed = 0;
     std::unordered_map<std::string, double> role_gains_db;
 };
 
@@ -57,12 +62,34 @@ FlacResult mix_and_encode_flac(
 );
 
 /**
- * Load WAV/FLAC/raw or mix from WAV paths on disk (used when T1 is run without T3).
+ * Load WAV or FLAC stems from disk, mix with DSP graph, and encode mix FLAC.
  */
 FlacResult mix_wav_paths_and_encode_flac(
     const std::vector<std::pair<std::string, std::string>>& track_wav_paths,
     const std::string& out_flac_path,
     const MixConfig& cfg
+);
+
+struct MixStemsJob {
+    int64_t ordinal = 0;
+    std::vector<std::pair<std::string, std::string>> track_paths; // (track, path to .wav or .flac)
+    std::string out_mix_flac_path;
+    MixConfig mix_config;
+};
+
+struct MixStemsOutput {
+    int64_t ordinal = 0;
+    std::unordered_map<std::string, FlacResult> stem_records;
+    FlacResult mix_flac;
+    double decode_ms = 0.0;
+};
+
+/**
+ * Multi-threaded batch mixer for pre-rendered WAV/FLAC stems on disk.
+ */
+std::vector<MixStemsOutput> mix_stems_batch_native(
+    const std::vector<MixStemsJob>& jobs,
+    int num_workers = 14
 );
 
 } // namespace pcg

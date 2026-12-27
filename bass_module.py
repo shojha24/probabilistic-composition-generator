@@ -16,6 +16,36 @@ INTERVAL_TO_DEGREE = {
 }
 
 
+def _triad_intervals(triad: str | None) -> tuple[int, int]:
+    """Return chord-quality-aware (third_offset, fifth_offset) in semitones (Spec 20 §2.2.A)."""
+    if triad in ("minor", "min", "diminished", "dim", "hdim7"):
+        third_offset = 3
+    elif triad == "sus4":
+        third_offset = 5
+    elif triad == "sus2":
+        third_offset = 2
+    else:
+        third_offset = 4
+
+    if triad in ("diminished", "dim", "hdim7"):
+        fifth_offset = 6
+    elif triad == "augmented":
+        fifth_offset = 8
+    else:
+        fifth_offset = 7
+    return third_offset, fifth_offset
+
+
+def _place_bass_interval(midi: int, offset: int) -> int:
+    """Place a bass interval relative to midi clamped within [28, 55] (E1-G3)."""
+    cand = midi + offset
+    if cand <= 55:
+        return max(28, cand)
+    if cand - 12 >= 28:
+        return cand - 12
+    return max(28, min(55, cand))
+
+
 def resolve_bass_pitch(bass_pc: int, tonic_pc: int, rng: random.Random) -> int:
     """Generate authentic bass pitch within standard 4-string bass range (E1 to G3, Spec 18 §3.1)."""
     # Base octave in Octave 1: C1 (24) to B1 (35)
@@ -138,9 +168,15 @@ def slice_chord_events(
             else True
         )
 
+        event_section = (
+            getattr(event, "section", None)
+            if isinstance(event, ChordEvent)
+            else event.get("section")
+        )
+
         def make_slice(t_start: float, d_tok: str, d_beats: float, b_int: int, b_name: str, h_label: str) -> dict:
             d_sec = d_beats * seconds_per_beat
-            return {
+            item = {
                 "is_no_chord": False,
                 "root_interval": root_interval,
                 "triad": triad,
@@ -158,6 +194,9 @@ def slice_chord_events(
                 "time_start": t_start,
                 "time_end": t_start + d_sec,
             }
+            if event_section is not None:
+                item["section"] = event_section
+            return item
 
         base_bass_interval = (
             event.bass_interval if isinstance(event, ChordEvent)
@@ -174,7 +213,7 @@ def slice_chord_events(
             current_time = time_start + duration_seconds
             continue
 
-        if duration_token not in ("w", "h.", "h"):
+        if triad in ("1", "5") or duration_token not in ("w", "h.", "h"):
             sliced_events.append(
                 make_slice(time_start, duration_token, duration_beats, 0, root_name, base_harte_no_slash)
             )
@@ -194,23 +233,13 @@ def slice_chord_events(
         else:
             next_bass_pc = root_pc
 
-        fifth_interval = 7
+        third_interval, fifth_interval = _triad_intervals(triad)
         fifth_pc = (root_pc + fifth_interval) % 12
         fifth_name = PC_TO_NOTE[fifth_pc]
-        fifth_harte = f"{base_harte_no_slash}/5"
+        fifth_deg = INTERVAL_TO_DEGREE.get(fifth_interval, "5")
+        fifth_harte = f"{base_harte_no_slash}/{fifth_deg}"
 
-        if triad in ("minor", "min", "diminished", "dim", "hdim7"):
-            third_interval = 3
-            third_degree = "b3"
-        elif triad == "sus4":
-            third_interval = 5
-            third_degree = "4"
-        elif triad == "sus2":
-            third_interval = 2
-            third_degree = "2"
-        else:
-            third_interval = 4
-            third_degree = "3"
+        third_degree = INTERVAL_TO_DEGREE.get(third_interval, "3")
         third_pc = (root_pc + third_interval) % 12
         third_name = PC_TO_NOTE[third_pc]
         third_harte = f"{base_harte_no_slash}/{third_degree}"
@@ -229,76 +258,34 @@ def slice_chord_events(
         pattern_roll = rng.random()
         if duration_token == "w":
             if genre == "pop_rock":
-                if pattern_roll < 0.60:
-                    # 60% straight root pedal
-                    sliced_events.append(
-                        make_slice(time_start, "w", 4.0, 0, root_name, base_harte_no_slash)
-                    )
-                elif pattern_roll < 0.85:
-                    # 25% root groove: bass audio alternates root-5th, but label remains root-position
-                    # to match Billboard/Isophonics annotation conventions (Spec 19 §4.1)
-                    sliced_events.append(
-                        make_slice(time_start, "w", 4.0, 0, root_name, base_harte_no_slash)
-                    )
-                else:
-                    # 15% end-of-phrase approach on beat 4 (h. + q)
-                    sliced_events.extend([
-                        make_slice(time_start, "h.", 3.0, 0, root_name, base_harte_no_slash),
-                        make_slice(time_start + 3.0 * seconds_per_beat, "q", 1.0, approach_interval, approach_name, approach_harte),
-                    ])
+                # Keep root-position label on whole-note pop/rock grooves (including root-5th
+                # audio alternation) to align with Billboard/Isophonics annotation conventions
+                # and avoid exotic chromatic approach slash labels.
+                sliced_events.append(
+                    make_slice(time_start, "w", 4.0, 0, root_name, base_harte_no_slash)
+                )
             else:  # jazz
-                if pattern_roll < 0.50:
-                    # 50% 4-beat scalar walking lines (q + q + q + q)
-                    spb = seconds_per_beat
-                    sliced_events.extend([
-                        make_slice(time_start, "q", 1.0, 0, root_name, base_harte_no_slash),
-                        make_slice(time_start + spb, "q", 1.0, third_interval, third_name, third_harte),
-                        make_slice(time_start + 2.0 * spb, "q", 1.0, fifth_interval, fifth_name, fifth_harte),
-                        make_slice(time_start + 3.0 * spb, "q", 1.0, approach_interval, approach_name, approach_harte),
-                    ])
-                elif pattern_roll < 0.80:
-                    # 30% root-5th alternations (h + h)
+                if pattern_roll < 0.89:
+                    # 89% keep root-position label while BassModule plays walking/groove audio
+                    # (Spec 20 §2.2.E: tightens +7 5th-in-bass share and total inversion rate to ~8.0-9.5%)
+                    sliced_events.append(
+                        make_slice(time_start, "w", 4.0, 0, root_name, base_harte_no_slash)
+                    )
+                elif pattern_roll < 0.93:
+                    # 4% clean diatonic root-5th split (h + h)
                     sliced_events.extend([
                         make_slice(time_start, "h", 2.0, 0, root_name, base_harte_no_slash),
                         make_slice(time_start + 2.0 * seconds_per_beat, "h", 2.0, fifth_interval, fifth_name, fifth_harte),
                     ])
                 else:
-                    # 20% complex passing lines (q + q + q + q)
-                    passing_2nd_interval = (third_interval // 2) if third_interval > 1 else 1
-                    passing_2nd_pc = (root_pc + passing_2nd_interval) % 12
-                    passing_2nd_name = PC_TO_NOTE[passing_2nd_pc]
-                    passing_2nd_deg = INTERVAL_TO_DEGREE.get(passing_2nd_interval, passing_2nd_name)
-                    passing_2nd_harte = f"{base_harte_no_slash}/{passing_2nd_deg}"
-                    spb = seconds_per_beat
+                    # 7% clean diatonic root-3rd split (h + h)
                     sliced_events.extend([
-                        make_slice(time_start, "q", 1.0, 0, root_name, base_harte_no_slash),
-                        make_slice(time_start + spb, "q", 1.0, passing_2nd_interval, passing_2nd_name, passing_2nd_harte),
-                        make_slice(time_start + 2.0 * spb, "q", 1.0, third_interval, third_name, third_harte),
-                        make_slice(time_start + 3.0 * spb, "q", 1.0, approach_interval, approach_name, approach_harte),
+                        make_slice(time_start, "h", 2.0, 0, root_name, base_harte_no_slash),
+                        make_slice(time_start + 2.0 * seconds_per_beat, "h", 2.0, third_interval, third_name, third_harte),
                     ])
-        elif duration_token == "h.":
-            threshold = 0.15 if genre == "pop_rock" else 0.30
-            if pattern_roll < threshold:
-                sliced_events.extend([
-                    make_slice(time_start, "h", 2.0, 0, root_name, base_harte_no_slash),
-                    make_slice(time_start + 2.0 * seconds_per_beat, "q", 1.0, approach_interval, approach_name, approach_harte),
-                ])
-            else:
-                sliced_events.append(
-                    make_slice(time_start, "h.", 3.0, 0, root_name, base_harte_no_slash)
-                )
-        elif duration_token == "h":
-            threshold = 0.10 if genre == "pop_rock" else 0.25
-            if pattern_roll < threshold:
-                sliced_events.extend([
-                    make_slice(time_start, "q", 1.0, 0, root_name, base_harte_no_slash),
-                    make_slice(time_start + seconds_per_beat, "q", 1.0, approach_interval, approach_name, approach_harte),
-                ])
-            else:
-                sliced_events.append(
-                    make_slice(time_start, "h", 2.0, 0, root_name, base_harte_no_slash)
-                )
         else:
+            # Keep h., h, and shorter durations at root position to avoid chromatic approach
+            # slash inflation (+1/+6/+8/+9/+11) and chord-change speedup.
             sliced_events.append(
                 make_slice(time_start, duration_token, duration_beats, 0, root_name, base_harte_no_slash)
             )
@@ -349,11 +336,59 @@ class BassModule:
     instrument: int | None = None
     seed: int | None = None
     pad_collapse_probability: float = 0.25
+    velocity_humanization: bool = True
     last_instrument: Instrument | None = None
     collapsed_to_pad: bool = False
 
     def slice_progression(self, progression: dict | Song) -> dict:
         return slice_progression(progression, seed=self.seed)
+
+    @staticmethod
+    def _sample_downbeat_vel(rng: random.Random) -> int:
+        return max(82, min(118, int(round(rng.gauss(100.0, 6.0)))))
+
+    @staticmethod
+    def _sample_root_vel(rng: random.Random) -> int:
+        return max(70, min(108, int(round(rng.gauss(88.0, 7.0)))))
+
+    @staticmethod
+    def _sample_weak_vel(rng: random.Random) -> int:
+        return max(62, min(96, int(round(rng.gauss(78.0, 7.0)))))
+
+    def _note_token(self, midi: int, duration: str, vel: int) -> str:
+        if self.velocity_humanization:
+            return f"{midi_to_jfugue(midi)}{duration}a{vel}"
+        return f"{midi_to_jfugue(midi)}{duration}"
+
+    def _articulated_quarter(
+        self,
+        midi: int,
+        vel: int,
+        is_downbeat: bool,
+        articulation: str,
+        rng: random.Random,
+    ) -> str:
+        if not is_downbeat and articulation == "staccato":
+            if rng.random() < 0.50:
+                return f"{self._note_token(midi, 'i.', vel)} Rs"
+            return f"{self._note_token(midi, 'i', vel)} Ri"
+        return self._note_token(midi, "q", vel)
+
+    def render_rests(self, progression: dict | Song) -> str:
+        """Render a silent synchronized rest track for bass-absent arrangements (Spec 20 §3.2)."""
+        rng = random.Random(self.seed)
+        if self.instrument is None:
+            self.last_instrument = sample_bass_instrument(rng)
+            program = self.last_instrument.program
+        else:
+            program = self.instrument
+        self.collapsed_to_pad = False
+        events = progression.chords if isinstance(progression, Song) else progression["chords"]
+        tokens = [
+            f"R{event.get('duration_token', 'w') if isinstance(event, dict) else event.duration_token}"
+            for event in events
+        ]
+        return f"V1 I{program} " + " ".join(tokens)
 
     def render(
         self,
@@ -386,6 +421,15 @@ class BassModule:
         events = progression.chords if isinstance(progression, Song) else progression["chords"]
         genre = getattr(song, "genre", "pop_rock")
 
+        # Per-song articulation style for pop_rock rhythmic pulses (Spec 20 §3.1)
+        art_roll = rng.random()
+        if art_roll < 0.50:
+            song_articulation = "legato"
+        elif art_roll < 0.85:
+            song_articulation = "staccato"
+        else:
+            song_articulation = "sustained"
+
         # Check if the progression was already sub-measure sliced
         has_submeasure_slices = any(
             (
@@ -413,20 +457,40 @@ class BassModule:
             if any(pitch == midi for pitch in chord_pitches) and midi - 12 >= 28:
                 midi -= 12
 
-            # If the progression is already explicitly sliced, render sub-measure slices directly.
-            # For whole notes (w) with root bass (bass_interval == 0), allow groove rendering
-            # per Spec 19 §4.1: bass audio alternates root-5th, but label remains root-position.
-            if duration != "w" and has_submeasure_slices:
-                tokens.append(f"{midi_to_jfugue(midi)}{duration}")
-                continue
+            downbeat_vel = self._sample_downbeat_vel(rng)
+
+            # True labeled inversions (bass_interval != 0): hold strictly on labeled bass_pc (Spec 20 §2.2.E).
             if bass_interval != 0:
-                tokens.append(f"{midi_to_jfugue(midi)}{duration}")
+                tokens.append(self._note_token(midi, duration, downbeat_vel))
+                continue
+            # Explicit sub-measure slices shorter than whole note render directly.
+            if duration != "w" and has_submeasure_slices:
+                tokens.append(self._note_token(midi, duration, downbeat_vel))
                 continue
 
-            has_next = (
-                not self.collapsed_to_pad
-                and index + 1 < len(events)
-            )
+            triad = event.get("triad") if isinstance(event, dict) else getattr(event, "triad", None)
+            if triad == "1":
+                # Unison / lone root: strictly hold root pedal, never add 3rd/5th/approach.
+                tokens.append(self._note_token(midi, duration, downbeat_vel))
+                continue
+            if triad == "5":
+                # Power chord: root pedal or brief beat-4 5th pickup, never 3rds or chromatic approach.
+                if duration == "w" and not self.collapsed_to_pad and rng.random() < 0.25:
+                    fifth_midi = _place_bass_interval(midi, 7)
+                    weak_vel = self._sample_weak_vel(rng)
+                    tokens.append(
+                        f"{self._note_token(midi, 'h.', downbeat_vel)} "
+                        f"{self._note_token(fifth_midi, 'q', weak_vel)}"
+                    )
+                else:
+                    tokens.append(self._note_token(midi, duration, downbeat_vel))
+                continue
+
+            if self.collapsed_to_pad:
+                tokens.append(self._note_token(midi, duration, downbeat_vel))
+                continue
+
+            has_next = index + 1 < len(events)
             next_event = events[index + 1] if has_next else None
             next_is_no_chord = (
                 (
@@ -436,6 +500,12 @@ class BassModule:
                 if next_event is not None
                 else True
             )
+
+            third_offset, fifth_offset = _triad_intervals(triad)
+            third_midi = _place_bass_interval(midi, third_offset)
+            fifth_midi = _place_bass_interval(midi, fifth_offset)
+            root_oct = midi + 12 if midi + 12 <= 55 else midi
+            passing_midi = _place_bass_interval(midi, 2)
 
             if has_next and not next_is_no_chord and next_event is not None:
                 next_root = next_event["root_interval"] if isinstance(next_event, dict) else next_event.root_interval
@@ -450,52 +520,114 @@ class BassModule:
                     next_midi = next_base
                 app_choices = [p for p in (next_midi - 1, next_midi + 1) if 28 <= p <= 55]
                 approach_midi = rng.choice(app_choices) if app_choices else next_midi
-                fifth_midi = midi + 7 if midi + 7 <= 55 else midi - 5
-                third_midi = midi + 4 if midi + 4 <= 55 else midi - 8
-
-                pattern_roll = rng.random()
-                if duration == "w":
-                    if genre == "pop_rock":
-                        if pattern_roll < 0.60:
-                            tokens.append(f"{midi_to_jfugue(midi)}w")
-                        elif pattern_roll < 0.85:
-                            # 25% root-5th
-                            tokens.append(f"{midi_to_jfugue(midi)}h {midi_to_jfugue(fifth_midi)}h")
-                        else:
-                            # 15% approach
-                            tokens.append(f"{midi_to_jfugue(midi)}h. {midi_to_jfugue(approach_midi)}q")
-                    else:  # jazz
-                        if pattern_roll < 0.50:
-                            # 50% 4-beat walking
-                            tokens.append(
-                                f"{midi_to_jfugue(midi)}q {midi_to_jfugue(third_midi)}q "
-                                f"{midi_to_jfugue(fifth_midi)}q {midi_to_jfugue(approach_midi)}q"
-                            )
-                        elif pattern_roll < 0.80:
-                            # 30% root-5th
-                            tokens.append(f"{midi_to_jfugue(midi)}h {midi_to_jfugue(fifth_midi)}h")
-                        else:
-                            # 20% complex passing line
-                            passing_midi = midi + 2 if midi + 2 <= 55 else midi - 10
-                            tokens.append(
-                                f"{midi_to_jfugue(midi)}q {midi_to_jfugue(passing_midi)}q "
-                                f"{midi_to_jfugue(third_midi)}q {midi_to_jfugue(approach_midi)}q"
-                            )
-                elif duration == "h.":
-                    threshold = 0.15 if genre == "pop_rock" else 0.30
-                    if pattern_roll < threshold:
-                        tokens.append(f"{midi_to_jfugue(midi)}h {midi_to_jfugue(approach_midi)}q")
-                    else:
-                        tokens.append(f"{midi_to_jfugue(midi)}h.")
-                elif duration == "h":
-                    threshold = 0.10 if genre == "pop_rock" else 0.25
-                    if pattern_roll < threshold:
-                        tokens.append(f"{midi_to_jfugue(midi)}q {midi_to_jfugue(approach_midi)}q")
-                    else:
-                        tokens.append(f"{midi_to_jfugue(midi)}h")
-                else:
-                    tokens.append(f"{midi_to_jfugue(midi)}{duration}")
             else:
-                tokens.append(f"{midi_to_jfugue(midi)}{duration}")
+                approach_midi = fifth_midi
+
+            pattern_roll = rng.random()
+            if duration == "w":
+                if genre == "pop_rock":
+                    if song_articulation == "sustained" and pattern_roll < 0.60:
+                        if rng.random() < 0.50:
+                            tokens.append(self._note_token(midi, "w", downbeat_vel))
+                        else:
+                            r_vel = self._sample_root_vel(rng)
+                            tokens.append(
+                                f"{self._note_token(midi, 'h', downbeat_vel)} "
+                                f"{self._note_token(midi, 'h', r_vel)}"
+                            )
+                    elif pattern_roll < 0.35:
+                        # 35% Rhythmic Root Quarter/Eighth Pulse (100% pitch-consistent)
+                        if rng.random() < 0.55:
+                            b1 = self._articulated_quarter(midi, downbeat_vel, True, song_articulation, rng)
+                            b2 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            b3 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            b4 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            tokens.append(f"{b1} {b2} {b3} {b4}")
+                        else:
+                            b1 = self._note_token(midi, "q.", downbeat_vel)
+                            b2 = self._note_token(midi, "i", self._sample_root_vel(rng))
+                            b3 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            b4 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            tokens.append(f"{b1} {b2} {b3} {b4}")
+                    elif pattern_roll < 0.60:
+                        # 25% Root-Octave Bounce (100% pitch-class consistent)
+                        if rng.random() < 0.55:
+                            b1 = self._note_token(midi, "q", downbeat_vel)
+                            b2 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            b3 = self._articulated_quarter(root_oct, self._sample_root_vel(rng), False, song_articulation, rng)
+                            b4 = self._articulated_quarter(midi, self._sample_root_vel(rng), False, song_articulation, rng)
+                            tokens.append(f"{b1} {b2} {b3} {b4}")
+                        else:
+                            b1 = self._note_token(midi, "q.", downbeat_vel)
+                            b2 = self._note_token(root_oct, "i", self._sample_root_vel(rng))
+                            b3 = self._note_token(midi, "h", self._sample_root_vel(rng))
+                            tokens.append(f"{b1} {b2} {b3}")
+                    elif pattern_roll < 0.85:
+                        # 25% Sustained / Two-Beat Root Pedal
+                        if rng.random() < 0.50:
+                            tokens.append(self._note_token(midi, "w", downbeat_vel))
+                        else:
+                            tokens.append(
+                                f"{self._note_token(midi, 'h', downbeat_vel)} "
+                                f"{self._note_token(midi, 'h', self._sample_root_vel(rng))}"
+                            )
+                    elif pattern_roll < 0.95:
+                        # 10% Brief Weak-Beat 5th Pickup (Beat 4 only)
+                        tokens.append(
+                            f"{self._note_token(midi, 'h.', downbeat_vel)} "
+                            f"{self._note_token(fifth_midi, 'q', self._sample_weak_vel(rng))}"
+                        )
+                    else:
+                        # 5% Brief Weak-Beat Approach Pickup (Beat 4 only)
+                        tokens.append(
+                            f"{self._note_token(midi, 'h.', downbeat_vel)} "
+                            f"{self._note_token(approach_midi, 'q', self._sample_weak_vel(rng))}"
+                        )
+                else:  # jazz
+                    if pattern_roll < 0.20:
+                        # 20% Root Pedal (whole note)
+                        tokens.append(self._note_token(midi, "w", downbeat_vel))
+                    elif pattern_roll < 0.40:
+                        # 20% Two-Feel Root Pedal (h + h)
+                        tokens.append(
+                            f"{self._note_token(midi, 'h', downbeat_vel)} "
+                            f"{self._note_token(midi, 'h', self._sample_root_vel(rng))}"
+                        )
+                    elif pattern_roll < 0.85:
+                        # 45% Triad-Aware 4-Beat Walking Line
+                        tokens.append(
+                            f"{self._note_token(midi, 'q', downbeat_vel)} "
+                            f"{self._note_token(third_midi, 'q', self._sample_weak_vel(rng))} "
+                            f"{self._note_token(fifth_midi, 'q', self._sample_weak_vel(rng))} "
+                            f"{self._note_token(approach_midi, 'q', self._sample_weak_vel(rng))}"
+                        )
+                    else:
+                        # 15% Scalar Passing Line
+                        tokens.append(
+                            f"{self._note_token(midi, 'q', downbeat_vel)} "
+                            f"{self._note_token(passing_midi, 'q', self._sample_weak_vel(rng))} "
+                            f"{self._note_token(third_midi, 'q', self._sample_weak_vel(rng))} "
+                            f"{self._note_token(approach_midi, 'q', self._sample_weak_vel(rng))}"
+                        )
+            elif duration == "h." and has_next and not next_is_no_chord:
+                threshold = 0.15 if genre == "pop_rock" else 0.30
+                if pattern_roll < threshold:
+                    tokens.append(
+                        f"{self._note_token(midi, 'h', downbeat_vel)} "
+                        f"{self._note_token(approach_midi, 'q', self._sample_weak_vel(rng))}"
+                    )
+                else:
+                    tokens.append(self._note_token(midi, "h.", downbeat_vel))
+            elif duration == "h" and has_next and not next_is_no_chord:
+                threshold = 0.10 if genre == "pop_rock" else 0.25
+                if pattern_roll < threshold:
+                    tokens.append(
+                        f"{self._note_token(midi, 'q', downbeat_vel)} "
+                        f"{self._note_token(approach_midi, 'q', self._sample_weak_vel(rng))}"
+                    )
+                else:
+                    tokens.append(self._note_token(midi, "h", downbeat_vel))
+            else:
+                tokens.append(self._note_token(midi, duration, downbeat_vel))
         return f"V1 I{program} " + " ".join(tokens)
 

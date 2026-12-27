@@ -247,6 +247,29 @@ def _ordered_source_indices(
 
     diagnostics = chord.diagnostics
     strings = diagnostics.get("sounding_strings") if diagnostics else None
+    has_prepended_anchor = (
+        bool(chord.roles)
+        and chord.roles[0] == "bass_anchor"
+        and isinstance(strings, (list, tuple))
+        and len(strings) == len(midis) - 1
+    )
+    if has_prepended_anchor:
+        if any(
+            isinstance(string, bool)
+            or not isinstance(string, int)
+            or string < 1
+            or string > 6
+            for string in strings
+        ) or len(set(strings)) != len(strings):
+            raise ValueError(
+                f"Guitar arpeggio event #{event_index} has invalid sounding_strings"
+            )
+        rest = sorted(
+            range(1, len(midis)),
+            key=lambda index: (-strings[index - 1], index),
+        )
+        return [0, *rest]
+
     if not isinstance(strings, (list, tuple)) or len(strings) != len(midis):
         raise ValueError(
             f"Guitar arpeggio event #{event_index} requires sounding_strings "
@@ -408,6 +431,7 @@ def schedule_arpeggios(
     pattern_rng: random.Random | None = None,
     motif_rng: random.Random | None = None,
     change_rng: random.Random | None = None,
+    anchor_bass_on_downbeat: bool = False,
 ) -> tuple[list[ArpeggioAttack], list[dict]]:
     """Schedule instrument-aware arpeggio attacks without mutating voicings."""
     if len(voiced) != len(events):
@@ -419,6 +443,16 @@ def schedule_arpeggios(
     pattern_rng, motif_rng, change_rng = _arpeggio_rng_streams(
         rng, pattern_rng, motif_rng, change_rng
     )
+    if anchor_bass_on_downbeat:
+        allowed_families = {"up", "up_down", "outside_in"}
+        effective_pattern_weights = {
+            k: v for k, v in profile.pattern_weights.items()
+            if k in allowed_families and float(v) > 0
+        }
+        if not effective_pattern_weights:
+            effective_pattern_weights = {"up": 1.0}
+    else:
+        effective_pattern_weights = profile.pattern_weights
 
     attacks: list[ArpeggioAttack] = []
     diagnostics: list[dict] = []
@@ -515,7 +549,7 @@ def schedule_arpeggios(
             )
 
         if phrase_family is None:
-            phrase_family = _weighted_family(profile.pattern_weights, pattern_rng)
+            phrase_family = _weighted_family(effective_pattern_weights, pattern_rng)
             phrase_motif = _select_motif(
                 profile.motif_weights, len(ordered_indices), motif_rng
             )
@@ -525,7 +559,7 @@ def schedule_arpeggios(
                 len(ordered_indices),
                 dct_position,
             )
-            phrase_step = pattern_rng.randrange(len(motif_cycle))
+            phrase_step = 0 if anchor_bass_on_downbeat else pattern_rng.randrange(len(motif_cycle))
             interval_bars = change_rng.choice(profile.change_interval_bars)
             next_change_position = event_start + interval_bars * 16
         elif (
@@ -533,7 +567,7 @@ def schedule_arpeggios(
             and event_start >= next_change_position
         ):
             phrase_family = _weighted_family_other(
-                profile.pattern_weights,
+                effective_pattern_weights,
                 phrase_family,
                 change_rng,
             )
@@ -551,13 +585,24 @@ def schedule_arpeggios(
             len(ordered_indices),
             dct_position,
         )
-        event_start_phase = phrase_step % len(motif_cycle)
+        event_start_phase = 0 if anchor_bass_on_downbeat else (phrase_step % len(motif_cycle))
         positions = [
             motif_cycle[
                 (event_start_phase + position) % len(motif_cycle)
             ]
             for position in range(len(motif_cycle))
         ]
+        if anchor_bass_on_downbeat and ordered_indices:
+            min_pitch = min(source_midis)
+            if source_midis[ordered_indices[positions[0]]] != min_pitch:
+                min_pos = next(
+                    (
+                        pos for pos, idx in enumerate(ordered_indices)
+                        if source_midis[idx] == min_pitch
+                    ),
+                    0,
+                )
+                positions = [min_pos] + [p for p in positions if p != min_pos]
         step = _ARPEGGIO_GRID_STEPS[subdivision]
         slot_capacity = max(
             0,
@@ -818,6 +863,27 @@ def validate_chord_instrument_catalog(
         )
 
 
+def _compute_bass_anchor_midi(
+    expected_bass_pc: int,
+    min_midi: int,
+    family: str,
+) -> int:
+    """Compute a deterministic low-register bass anchor strictly below min_midi (Spec 20 §3.2)."""
+    lo, hi = (40, 52) if family == "guitar" else (36, 52)
+    cands = [p for p in range(lo, hi + 1) if (p % 12) == expected_bass_pc and p < min_midi]
+    if cands:
+        if family != "guitar":
+            spaced = [p for p in cands if (min_midi - p) >= 3]
+            if spaced:
+                return max(spaced)
+        return max(cands)
+    # Fallback below natural floor if upper voicing is already very low
+    fallback = [p for p in range(24, min_midi) if (p % 12) == expected_bass_pc]
+    if fallback:
+        return max(fallback)
+    return max(0, min_midi - 12)
+
+
 @dataclass
 class ChordModule:
     """Voices one progression with one randomly selected genre instrument."""
@@ -840,6 +906,8 @@ class ChordModule:
         default_factory=list, init=False
     )
     last_arpeggio_profile: str | None = field(default=None, init=False)
+    last_bass_anchor_verified: bool = field(default=False, init=False)
+    last_bass_anchor_added_count: int = field(default=0, init=False)
 
     def render(
         self,
@@ -949,6 +1017,43 @@ class ChordModule:
                 f"No supported {song.genre} instrument could voice the progression:\n"
                 f"{details}"
             )
+        events = progression.chords if isinstance(progression, Song) else progression["chords"]
+        bass_anchor_added_count = 0
+        if not bass_module_active:
+            for chord, event in zip(voiced, events):
+                if chord is None:
+                    continue
+                root_interval = (
+                    event.root_interval if isinstance(event, ChordEvent)
+                    else event["root_interval"]
+                )
+                bass_interval = (
+                    event.bass_interval if isinstance(event, ChordEvent)
+                    else event.get("bass_interval", 0)
+                )
+                expected_bass_pc = (song.tonic_pc + root_interval + bass_interval) % 12
+                if not chord.midi or (min(chord.midi) % 12) != expected_bass_pc:
+                    anchor_midi = _compute_bass_anchor_midi(
+                        expected_bass_pc,
+                        min(chord.midi) if chord.midi else 60,
+                        family,
+                    )
+                    chord.midi.insert(0, anchor_midi)
+                    chord.roles.insert(0, "bass_anchor")
+                    if chord.diagnostics is not None:
+                        chord.diagnostics["bass_anchor_added"] = True
+                        chord.diagnostics["bass_anchor_midi"] = anchor_midi
+                    bass_anchor_added_count += 1
+                assert (min(chord.midi) % 12) == expected_bass_pc, (
+                    f"Bass-absent voicing failed hard bass anchor verification: "
+                    f"min(midi)={min(chord.midi)} (pc={min(chord.midi) % 12}) != expected_bass_pc={expected_bass_pc}"
+                )
+            self.last_bass_anchor_verified = True
+            self.last_bass_anchor_added_count = bass_anchor_added_count
+        else:
+            self.last_bass_anchor_verified = False
+            self.last_bass_anchor_added_count = 0
+
         self.last_voicer = selected_policy.voicer_id
         self.last_voicer_genre = selected_policy.genre
         self.last_voicer_family = family
@@ -961,7 +1066,6 @@ class ChordModule:
             dict(chord.diagnostics) if chord is not None else {"no_chord": True}
             for chord in voiced
         ]
-        events = progression.chords if isinstance(progression, Song) else progression["chords"]
         if self.mode == "arpeggios":
             profile_id = selected_instrument.arpeggio_profile
             if profile_id is None or profile_id not in ARPEGGIO_PROFILES:
@@ -987,6 +1091,7 @@ class ChordModule:
                 pattern_rng=pattern_rng,
                 motif_rng=motif_rng,
                 change_rng=change_rng,
+                anchor_bass_on_downbeat=not bass_module_active,
             )
             tokens = serialize_scheduled_arpeggios(
                 self.last_arpeggio_attacks,

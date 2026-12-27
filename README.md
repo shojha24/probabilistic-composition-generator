@@ -32,7 +32,7 @@ This repository implements the **Probabilistic Composition Generator** (Section 
    - Place `jfugue-5.0.9.jar` in the repository root.
 3. **Audio synthesis & mixing** (required for `--stage audio` and `audio_render.py`):
    - Install `fluidsynth` and `ffmpeg` on your system `PATH`.
-   - Supply one or more General MIDI `.sf2` SoundFont banks under `./soundfonts/` (e.g., `FluidR3_GM.sf2`, `MuseScore_General_Full.sf2`, `GeneralUser_GS.sf2`, `TimGM6mb.sf2`).
+   - Supply one or more General MIDI `.sf2` SoundFont banks under `./soundfonts/` (e.g., `MuseScore_General_Full.sf2`, `FatBoy-v0.786.sf2`, `GeneralUser_GS.sf2`, `TimGM6mb.sf2`, `Musyng_Kite.sf2`).
 
 ---
 
@@ -984,8 +984,10 @@ If you use the Probabilistic Composition Generator, the synthetic multitrack cor
   4. **iReal Pro (`data_normalized/ireal-pro`)** — Community lead-sheet chord progressions ([https://www.irealpro.com](https://www.irealpro.com)); original status: **public domain** chord sequences, redistributed via ChoCo under **CC BY 4.0**.
   - *Modification notice (per CC BY 4.0 §3(a)(1)(B)):* The ChoCo JAMS files in `data_normalized/` were filtered and normalized into canonical Harte chord syntax, and `extract_distributions.py` aggregated them into the genre-conditioned unigram/bigram/trigram backbone, bass, and extension trie tables in `distributions/`.
 - **External SoundFont (`.sf2`) Banks (Not Redistributed in This Repository):**
-  This repository does **not** host or redistribute any `.sf2` SoundFont binaries or pre-rendered audio files; users supply SoundFonts locally at render time. The four General MIDI banks referenced in Section 3.3 carry the following upstream licenses:
-  1. **`FluidR3_GM.sf2`** (Frank Wen) — **MIT License**.
-  2. **`MuseScore_General_Full.sf2`** (S. Christian Collins / MuseScore) — **MIT License**.
-  3. **`GeneralUser_GS.sf2`** (S. Christian Collins) — **GeneralUser GS License v2.0** (permissive; explicitly permits commercial and non-commercial redistribution of rendered audio recordings).
-  4. **`TimGM6mb.sf2`** (Tim Brechbill; distributed via Debian/Ubuntu `timgm6mb-soundfont`) — **GNU GPL v2.0** (without an explicit font/sample exception). *Note on redistribution:* If you plan to publicly redistribute rendered audio waveforms or derived spectrograms under a non-GPL license, verify whether GPL-2.0 copyleft terms apply to `TimGM6mb.sf2` outputs in your jurisdiction, or restrict `--soundfont` rendering to the MIT/permissive banks (`FluidR3_GM.sf2`, `MuseScore_General_Full.sf2`, `GeneralUser_GS.sf2`).
+  This repository does **not** host or redistribute any `.sf2` SoundFont binaries or pre-rendered audio files; users supply SoundFonts locally at render time. Every supported bank is registered in `SOUNDFONT_ATTRIBUTIONS` ([sound_design.py](sound_design.py)) and automatically attributed in rendered audio manifests:
+  1. **`MuseScore_General_Full.sf2`** (HQ v0.2.1; S. Christian Collins, Frank Wen, Michael Cowgill, Amir Oosman & contributors) — **MIT License** (with CC0 MuseScore Drumline and Public Domain Splendid Grand piano samples). Supersedes `FluidR3_GM.sf2`.
+  2. **`FatBoy-v0.786.sf2`** (Chris Wadge & contributors, 2018; [fatboy.site](https://fatboy.site/)) — **Free for any use** (no resale of the SoundFont file itself).
+  3. **`GeneralUser_GS.sf2`** (v2.0.3; S. Christian Collins, 1997–2025; [schristiancollins.com](https://schristiancollins.com/generaluser.php)) — **GeneralUser GS License v2.0** (permissive; explicitly permits commercial and non-commercial redistribution of rendered audio recordings).
+  4. **`TimGM6mb.sf2`** (Tim Brechbill; distributed via Debian/Ubuntu `timgm6mb-soundfont`) — **GNU GPL v2.0** (without an explicit font/sample exception). *Note on redistribution:* If you plan to publicly redistribute rendered audio waveforms or derived spectrograms under a non-GPL license, verify whether GPL-2.0 copyleft terms apply to `TimGM6mb.sf2` outputs in your jurisdiction, or restrict `--soundfont` rendering to the MIT/permissive banks (`MuseScore_General_Full.sf2`, `FatBoy-v0.786.sf2`, `GeneralUser_GS.sf2`).
+  5. **`Musyng_Kite.sf2`** (Musyng Kite contributors; [Musical Artifacts #1229](https://musical-artifacts.com/artifacts/1229), unpacked from `Musyng_Kite.sfpack`) — **Free / redistributable with attribution**.
+  6. **`FluidR3_GM.sf2`** *(retired from default active rotation in V5 to avoid duplicating FluidR3 samples already in `MuseScore_General_Full.sf2`)* (Frank Wen, 2000–2008; Toby Smithe, 2008) — **MIT License**.

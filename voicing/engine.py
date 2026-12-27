@@ -113,6 +113,7 @@ class Engine:
         self.ctx["_active_genre"] = song.genre
         self.ctx["bass_module_active"] = bool(self.ctx.get("bass_module_active", False))
         center = compute_anchor_center(song.tonic_pc, self.policy.window_lo, self.policy.window_hi)
+        base_section = self.ctx.get("section")
         prev_cand = None
         prev_chord = None
         out = []
@@ -124,10 +125,20 @@ class Engine:
                 prev_chord = None
                 self.ctx.pop("_guitar_home_root_fret", None)
                 continue
+            if chord.section is not None:
+                self.ctx["section"] = chord.section
+            elif base_section is not None:
+                self.ctx["section"] = base_section
+            else:
+                self.ctx.pop("section", None)
             voiced, cand = self.step(t, chord, prev_cand, prev_chord, center)
             out.append(voiced)
             prev_cand = cand
             prev_chord = chord
+        if base_section is not None:
+            self.ctx["section"] = base_section
+        else:
+            self.ctx.pop("section", None)
         return out
 
     # ------------------------------------------------------------------
@@ -672,6 +683,14 @@ class Engine:
                     filtered = unique_filtered
 
                 if filtered:
+                    if not bass_active:
+                        expected_bass_pc = (root_pc + chord.bass_interval) % 12
+                        bass_aligned = [
+                            c for c in filtered
+                            if c.pitches and (min(c.pitches) % 12 == expected_bass_pc)
+                        ]
+                        if bass_aligned:
+                            filtered = bass_aligned
                     chosen_diag = {
                         "candidates": len(filtered),
                         "tau": policy.tau,

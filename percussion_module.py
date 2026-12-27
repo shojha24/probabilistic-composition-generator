@@ -28,6 +28,7 @@ class PercussionModule:
     seed: int | None = None
     omission_probability: float = PERCUSSION_OMISSION_PROBABILITY
     velocity_humanization: bool = True
+    no_chord_rest_policy: bool = True
     last_included: bool = field(default=False, init=False)
     last_feel: str = field(default="normal", init=False)
     last_kit: dict[str, str] = field(default_factory=dict, init=False)
@@ -146,6 +147,12 @@ class PercussionModule:
         val = int(round(rng.gauss(base, sigma)))
         return max(1, min(127, val))
 
+    @staticmethod
+    def _event_is_no_chord(event: object) -> bool:
+        if isinstance(event, dict):
+            return bool(event.get("is_no_chord", event.get("harte") == "N"))
+        return bool(getattr(event, "is_no_chord", False))
+
     @classmethod
     def _render_slot(
         cls,
@@ -155,6 +162,7 @@ class PercussionModule:
         kit: dict[str, str],
         cymbal_on_both_halves: bool = False,
         rng: random.Random | None = None,
+        velocity_offset: int = 0,
     ) -> tuple[str, str]:
         """Render one eighth-note slot as two sixteenth-note tokens."""
         halves: list[list[str]] = [[], []]
@@ -162,10 +170,18 @@ class PercussionModule:
             hit = cls._sound_for_symbol(symbol, kit)
             if hit is not None:
                 sound, half = hit
-                vel_suffix = f"a{cls._sample_velocity(symbol, rng)}" if rng is not None else ""
+                if rng is not None:
+                    v = max(15, min(127, cls._sample_velocity(symbol, rng) + velocity_offset))
+                    vel_suffix = f"a{v}"
+                else:
+                    vel_suffix = ""
                 halves[half].append(f"[{sound}]s{vel_suffix}")
                 if cymbal_on_both_halves and symbol == "^":
-                    cymbal_vel_suffix = f"a{cls._sample_velocity(symbol, rng)}" if rng is not None else ""
+                    if rng is not None:
+                        v2 = max(15, min(127, cls._sample_velocity(symbol, rng) + velocity_offset))
+                        cymbal_vel_suffix = f"a{v2}"
+                    else:
+                        cymbal_vel_suffix = ""
                     halves[1].append(f"[{sound}]s{cymbal_vel_suffix}")
 
         return tuple(
@@ -257,16 +273,51 @@ class PercussionModule:
         if rng.random() < 0.60:
             cymbal_bar = "C" + cymbal_bar[1:]
 
+        # Per-N-segment drum policy (Spec 21 §2.2.B): 50% silent, 30% sparse/soft, 20% full break
+        n_rng = random.Random((self.seed if self.seed is not None else 0) ^ 0x5A5A5A5A)
+        slot_modes: list[str] = []
+        current_n_mode: str | None = None
+        for event in events:
+            ev_eighths = self._slot_count(event) // 2
+            if self.no_chord_rest_policy and self._event_is_no_chord(event):
+                if current_n_mode is None:
+                    n_roll = n_rng.random()
+                    if n_roll < 0.50:
+                        current_n_mode = "silent"
+                    elif n_roll < 0.80:
+                        current_n_mode = "sparse"
+                    else:
+                        current_n_mode = "full"
+                slot_modes.extend([current_n_mode] * ev_eighths)
+            else:
+                current_n_mode = None
+                slot_modes.extend(["full"] * ev_eighths)
+
         eighth_slots = total_slots // 2
         tokens: list[str] = []
         for slot in range(eighth_slots):
+            mode = slot_modes[slot] if slot < len(slot_modes) else "full"
+            if mode == "silent":
+                tokens.extend(("Rs", "Rs"))
+                continue
             bar_slot = slot % 8
-            tokens.extend(self._render_slot(
-                kick_bar[bar_slot],
-                snare_bar[bar_slot],
-                cymbal_bar[bar_slot],
-                self.last_kit,
-                cymbal_on_both_halves=self.last_feel == "cut_time",
-                rng=rng if self.velocity_humanization else None,
-            ))
+            if mode == "sparse":
+                tokens.extend(self._render_slot(
+                    ".",
+                    ".",
+                    "^" if cymbal_bar[bar_slot] != "." else ".",
+                    self.last_kit,
+                    cymbal_on_both_halves=False,
+                    rng=rng if self.velocity_humanization else None,
+                    velocity_offset=-25,
+                ))
+            else:
+                tokens.extend(self._render_slot(
+                    kick_bar[bar_slot],
+                    snare_bar[bar_slot],
+                    cymbal_bar[bar_slot],
+                    self.last_kit,
+                    cymbal_on_both_halves=self.last_feel == "cut_time",
+                    rng=rng if self.velocity_humanization else None,
+                ))
         return "V9" + (" " + " ".join(tokens) if tokens else "")

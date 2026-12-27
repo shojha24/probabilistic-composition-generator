@@ -209,3 +209,4 @@ __marimo__/
 gen/
 gen/acr-target-500k/
 soundfonts/
+cpp/build*/

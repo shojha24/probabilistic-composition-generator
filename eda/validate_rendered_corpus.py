@@ -25,8 +25,8 @@ from voicing.types import EXT_SLOTS, SLOT_TO_ROLE, Song, resolve_degrees
 _SOURCE_NAME = re.compile(r"^song_(\d+)\.json$")
 _NOTE = re.compile(
     r"^([A-G])(#?)(-?\d+)"
-    r"(?:(ww|w\.?|h\.?|q\.?|s)|/(\d+(?:\.\d+)?))"
-    r"(?:A(\d+))?$"
+    r"(?:(ww|w\.?|h\.?|q\.?|i\.?|s)|/(\d+(?:\.\d+)?))"
+    r"(?:[aA](\d+))?$"
 )
 _NOTE_PC = {
     "C": 0,
@@ -52,7 +52,7 @@ _ARPEGGIO_MIN_SUSTAIN_SIXTEENTHS = 2
 def _parse_note(token: str) -> int | None:
     if token.startswith("R"):
         if (
-            token[1:] not in {*DURATION_BEATS, "s"}
+            token[1:] not in {*DURATION_BEATS, "i.", "i", "s"}
             and re.fullmatch(r"/\d+(?:\.\d+)?", token[1:]) is None
         ):
             raise ValueError(f"invalid rest token {token!r}")
@@ -68,6 +68,10 @@ def _parse_note(token: str) -> int | None:
 def _standard_duration_sixteenths(duration: str) -> float:
     if duration == "s":
         return 1.0
+    if duration == "i":
+        return 2.0
+    if duration == "i.":
+        return 3.0
     return DURATION_BEATS[duration] * 4
 
 
@@ -128,7 +132,7 @@ def _parse_track_details(tokens: list[str]) -> list[dict]:
             continue
         percussion_parts = token.split("+")
         if percussion_parts and all(
-            re.fullmatch(r"\[[A-Z0-9_]+\]s", part)
+            re.fullmatch(r"\[[A-Z0-9_]+\]s(?:[aA]\d+)?", part)
             for part in percussion_parts
         ):
             events.append({

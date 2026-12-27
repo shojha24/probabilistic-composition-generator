@@ -2,6 +2,7 @@
 #include "pcg/common.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -24,6 +26,17 @@ constexpr double kPi = 3.14159265358979323846;
 // -----------------------------------------------------------------------------
 // Dynamic library loaders (zero -dev apt package dependency)
 // -----------------------------------------------------------------------------
+
+struct FlacFrameHeader {
+    uint32_t blocksize;
+    uint32_t sample_rate;
+    uint32_t channels;
+    int channel_assignment;
+    uint32_t bits_per_sample;
+};
+
+using FlacWriteCb = int (*)(const void*, const FlacFrameHeader*, const int32_t* const*, void*);
+using FlacErrorCb = void (*)(const void*, int, void*);
 
 struct FlacApi {
     void* handle = nullptr;
@@ -37,6 +50,12 @@ struct FlacApi {
     int (*init_file)(void*, const char*, void*, void*) = nullptr;
     int (*process_interleaved)(void*, const int32_t*, unsigned) = nullptr;
     int (*finish)(void*) = nullptr;
+
+    void* (*decoder_new)() = nullptr;
+    void (*decoder_delete)(void*) = nullptr;
+    int (*decoder_init_file)(void*, const char*, FlacWriteCb, void*, FlacErrorCb, void*) = nullptr;
+    int (*decoder_process_until_end)(void*) = nullptr;
+    int (*decoder_finish)(void*) = nullptr;
 
     static const FlacApi& get() {
         static FlacApi api = []() {
@@ -54,7 +73,14 @@ struct FlacApi {
             a.init_file = reinterpret_cast<int(*)(void*, const char*, void*, void*)>(dlsym(a.handle, "FLAC__stream_encoder_init_file"));
             a.process_interleaved = reinterpret_cast<int(*)(void*, const int32_t*, unsigned)>(dlsym(a.handle, "FLAC__stream_encoder_process_interleaved"));
             a.finish = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "FLAC__stream_encoder_finish"));
-            if (!a.encoder_new || !a.init_file || !a.process_interleaved || !a.finish) {
+
+            a.decoder_new = reinterpret_cast<void*(*)()>(dlsym(a.handle, "FLAC__stream_decoder_new"));
+            a.decoder_delete = reinterpret_cast<void(*)(void*)>(dlsym(a.handle, "FLAC__stream_decoder_delete"));
+            a.decoder_init_file = reinterpret_cast<int(*)(void*, const char*, FlacWriteCb, void*, FlacErrorCb, void*)>(dlsym(a.handle, "FLAC__stream_decoder_init_file"));
+            a.decoder_process_until_end = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "FLAC__stream_decoder_process_until_end_of_stream"));
+            a.decoder_finish = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "FLAC__stream_decoder_finish"));
+            if (!a.encoder_new || !a.init_file || !a.process_interleaved || !a.finish ||
+                !a.decoder_new || !a.decoder_init_file || !a.decoder_process_until_end || !a.decoder_finish) {
                 throw std::runtime_error("Missing symbols in libFLAC");
             }
             return a;
@@ -197,6 +223,22 @@ struct Biquad {
         bq.b2 = (A * ((A + 1.0) + (A - 1.0) * cosw - two_sqrt_a_alpha)) / a0;
         bq.a1 = (2.0 * ((A - 1.0) - (A + 1.0) * cosw)) / a0;
         bq.a2 = ((A + 1.0) - (A - 1.0) * cosw - two_sqrt_a_alpha) / a0;
+        return bq;
+    }
+
+    static Biquad peaking(double sr, double f0, double gain_db, double q = 0.7071067811865476) {
+        double A = std::pow(10.0, gain_db / 40.0);
+        double w0 = 2.0 * kPi * f0 / sr;
+        double cosw = std::cos(w0);
+        double sinw = std::sin(w0);
+        double alpha = sinw / (2.0 * q);
+        double a0 = 1.0 + alpha / A;
+        Biquad bq;
+        bq.b0 = (1.0 + alpha * A) / a0;
+        bq.b1 = (-2.0 * cosw) / a0;
+        bq.b2 = (1.0 - alpha * A) / a0;
+        bq.a1 = (-2.0 * cosw) / a0;
+        bq.a2 = (1.0 - alpha / A) / a0;
         return bq;
     }
 
@@ -596,25 +638,33 @@ void apply_lookahead_limiter(float* left, float* right, size_t n, int channels, 
 }
 
 // -----------------------------------------------------------------------------
-// Compand (matches FFmpeg compand=attacks=0.02:decays=0.15:points=-80/-80|-24/-24|-12/-8|0/-3)
+// Compand (Spec 21 §2.2.A: matches FFmpeg compand=attacks=0.015:decays=0.14:points=-80/-80|-42/-38|-24/-18|-12/-12|0/-7)
 // -----------------------------------------------------------------------------
 
 void apply_bus_compand(float* left, float* right, size_t n, int channels, int sr) {
-    const double alpha_a = 1.0 - std::exp(-1.0 / (0.02 * sr));
-    const double alpha_r = 1.0 - std::exp(-1.0 / (0.15 * sr));
+    const double alpha_a = 1.0 - std::exp(-1.0 / (0.015 * sr));
+    const double alpha_r = 1.0 - std::exp(-1.0 / (0.14 * sr));
     double env = 0.0;
 
     auto transfer_db = [](double in_db) -> double {
-        if (in_db <= -24.0) return in_db;
+        if (in_db <= -80.0) return in_db;
+        if (in_db <= -42.0) {
+            // (-80,-80) to (-42,-38): mild +4 dB upward floor lift
+            return -80.0 + (in_db + 80.0) * (42.0 / 38.0);
+        }
+        if (in_db <= -24.0) {
+            // (-42,-38) to (-24,-18): 1.1:1 gentle glue
+            return -38.0 + (in_db + 42.0) * (20.0 / 18.0);
+        }
         if (in_db <= -12.0) {
-            // (-24,-24) to (-12,-8): slope 16/12 = 4/3
-            return -24.0 + (in_db + 24.0) * (16.0 / 12.0);
+            // (-24,-18) to (-12,-12): 2.0:1 compression
+            return -18.0 + (in_db + 24.0) * (6.0 / 12.0);
         }
         if (in_db <= 0.0) {
-            // (-12,-8) to (0,-3): slope 5/12
-            return -8.0 + (in_db + 12.0) * (5.0 / 12.0);
+            // (-12,-12) to (0,-7): 2.4:1 compression
+            return -12.0 + (in_db + 12.0) * (5.0 / 12.0);
         }
-        return -3.0;
+        return -7.0;
     };
 
     for (size_t i = 0; i < n; ++i) {
@@ -634,6 +684,86 @@ void apply_bus_compand(float* left, float* right, size_t n, int channels, int sr
         if (channels == 2 && right) {
             right[i] = static_cast<float>(right[i] * gain);
         }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Deterministic Room / Tape Noise Floor (Spec 20 §4.1)
+// -----------------------------------------------------------------------------
+
+void add_noise_floor_channel(
+    float* buf,
+    size_t n,
+    double sr,
+    double target_db,
+    bool tape_bandlimit,
+    uint64_t seed
+) {
+    if (n == 0) return;
+    uint64_t state = seed ? seed : 0x9e3779b97f4a7c15ULL;
+    auto next_white = [&state]() -> double {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        uint64_t x = state * 2685821657736338717ULL;
+        // Convert top 53 bits to [-1.0, 1.0]
+        double u = static_cast<double>(x >> 11) * (1.0 / 9007199254740992.0);
+        return u * 2.0 - 1.0;
+    };
+
+    std::vector<float> noise(n);
+    double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double white = next_white();
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        double pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+        b6 = white * 0.115926;
+        noise[i] = static_cast<float>(pink);
+    }
+
+    // High-pass both pink and tape noise at 150 Hz so ambient floor does not inflate Octaves 1-2 bass CQT
+    Biquad hp = Biquad::highpass(sr, 150.0);
+    hp.process_inplace(noise.data(), n);
+    if (tape_bandlimit) {
+        Biquad lp = Biquad::lowpass(sr, 6500.0);
+        lp.process_inplace(noise.data(), n);
+    }
+
+    double energy = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double v = static_cast<double>(noise[i]);
+        energy += v * v;
+    }
+    double rms = std::sqrt(energy / static_cast<double>(n));
+    if (rms <= 1e-12) return;
+    float scale = static_cast<float>(std::pow(10.0, target_db / 20.0) / rms);
+    for (size_t i = 0; i < n; ++i) {
+        buf[i] += noise[i] * scale;
+    }
+}
+
+void apply_noise_floor(
+    float* left,
+    float* right,
+    size_t n,
+    int channels,
+    int sr,
+    double target_db,
+    const std::string& noise_type,
+    uint64_t seed
+) {
+    if (n == 0 || target_db <= -100.0 || noise_type.empty() || noise_type == "none" || noise_type == "off") {
+        return;
+    }
+    bool tape = (noise_type == "tape");
+    add_noise_floor_channel(left, n, static_cast<double>(sr), target_db, tape, seed);
+    if (channels == 2 && right) {
+        add_noise_floor_channel(right, n, static_cast<double>(sr), target_db, tape, seed ^ 0x517cc1b727220a95ULL);
     }
 }
 
@@ -708,6 +838,92 @@ std::vector<float> read_wav_mono(const std::string& path, int& out_sr) {
         if (chunk_size & 1) ifs.seekg(1, std::ios::cur);
     }
     return out;
+}
+
+struct FlacDecodeCtx {
+    std::vector<float> mono;
+    int sample_rate = 0;
+    bool had_error = false;
+};
+
+int flac_decode_write_cb(
+    const void*,
+    const FlacFrameHeader* frame,
+    const int32_t* const* buffer,
+    void* client_data
+) {
+    auto* ctx = static_cast<FlacDecodeCtx*>(client_data);
+    const uint32_t n = frame->blocksize;
+    const uint32_t ch = frame->channels;
+    const uint32_t bps = frame->bits_per_sample;
+    if (ctx->sample_rate == 0) {
+        ctx->sample_rate = static_cast<int>(frame->sample_rate);
+    }
+    if (n == 0 || ch == 0 || bps == 0) return 0;
+
+    const double inv_scale = 1.0 / static_cast<double>(1ULL << (bps - 1));
+    const size_t base = ctx->mono.size();
+    ctx->mono.resize(base + n);
+    if (ch == 1) {
+        const int32_t* c0 = buffer[0];
+        for (uint32_t i = 0; i < n; ++i) {
+            ctx->mono[base + i] = static_cast<float>(static_cast<double>(c0[i]) * inv_scale);
+        }
+    } else {
+        const double inv_ch_scale = inv_scale / static_cast<double>(ch);
+        for (uint32_t i = 0; i < n; ++i) {
+            double sum = 0.0;
+            for (uint32_t c = 0; c < ch; ++c) {
+                sum += static_cast<double>(buffer[c][i]);
+            }
+            ctx->mono[base + i] = static_cast<float>(sum * inv_ch_scale);
+        }
+    }
+    return 0; // FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE
+}
+
+void flac_decode_error_cb(const void*, int, void* client_data) {
+    auto* ctx = static_cast<FlacDecodeCtx*>(client_data);
+    ctx->had_error = true;
+}
+
+std::vector<float> read_flac_mono(const std::string& path, int& out_sr) {
+    const FlacApi& flac = FlacApi::get();
+    void* dec = flac.decoder_new();
+    if (!dec) throw std::runtime_error("FLAC__stream_decoder_new failed");
+
+    FlacDecodeCtx ctx;
+    ctx.mono.reserve(static_cast<size_t>(std::max(out_sr, 22050)) * 120);
+
+    int init_st = flac.decoder_init_file(
+        dec, path.c_str(), flac_decode_write_cb, nullptr, flac_decode_error_cb, &ctx
+    );
+    if (init_st != 0) {
+        flac.decoder_delete(dec);
+        throw std::runtime_error("FLAC__stream_decoder_init_file failed: " + path);
+    }
+
+    int ok = flac.decoder_process_until_end(dec);
+    flac.decoder_finish(dec);
+    flac.decoder_delete(dec);
+
+    if (!ok || ctx.had_error) {
+        throw std::runtime_error("FLAC decoding failed: " + path);
+    }
+    if (ctx.sample_rate > 0) out_sr = ctx.sample_rate;
+    return std::move(ctx.mono);
+}
+
+std::vector<float> read_audio_mono(const std::string& path, int& out_sr) {
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) throw std::runtime_error("Cannot open audio file: " + path);
+    char magic[4] = {0, 0, 0, 0};
+    ifs.read(magic, 4);
+    ifs.close();
+    if (std::memcmp(magic, "fLaC", 4) == 0) {
+        return read_flac_mono(path, out_sr);
+    }
+    return read_wav_mono(path, out_sr);
 }
 
 std::string sha256_file(const std::string& path) {
@@ -830,21 +1046,44 @@ FlacResult mix_and_encode_flac(
             for (float& x : work) {
                 x = x - 0.05f * x * x * x;
             }
-            Biquad ls = Biquad::lowshelf(sr, 120.0, 2.0);
             Biquad lp = Biquad::lowpass(sr, 3500.0);
-            ls.process_inplace(work.data(), work.size());
             lp.process_inplace(work.data(), work.size());
         } else if (s.role == "V0" && cfg.power_chord_distortion) {
-            Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
-            ls1.process_inplace(work.data(), work.size());
-            for (float& x : work) {
-                float c = std::max(-1.0f, std::min(1.0f, x));
-                x = 1.5f * c * (1.0f - (c * c) / 3.0f);
+            const std::string& amp = cfg.amp_profile.empty() ? std::string("classic_rock") : cfg.amp_profile;
+            if (amp == "acoustic_dry") {
+                // Clean / acoustic power chord bypass
+            } else if (amp == "clean_crunch") {
+                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -2.0);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    float c = std::max(-1.0f, std::min(1.0f, x));
+                    x = 1.2f * c * (1.0f - (c * c) * 0.25f);
+                }
+                Biquad hs = Biquad::highshelf(sr, 5500.0, -1.5);
+                hs.process_inplace(work.data(), work.size());
+            } else if (amp == "high_gain_metal") {
+                Biquad ls1 = Biquad::lowshelf(sr, 110.0, -3.5);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    x = std::tanh(2.5f * x);
+                }
+                Biquad scoop = Biquad::peaking(sr, 800.0, -3.0, 1.0);
+                Biquad lp = Biquad::lowpass(sr, 4200.0);
+                scoop.process_inplace(work.data(), work.size());
+                lp.process_inplace(work.data(), work.size());
+            } else {
+                // classic_rock (default)
+                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
+                ls1.process_inplace(work.data(), work.size());
+                for (float& x : work) {
+                    float c = std::max(-1.0f, std::min(1.0f, x));
+                    x = 1.5f * c * (1.0f - (c * c) / 3.0f);
+                }
+                Biquad hs = Biquad::highshelf(sr, 5000.0, -2.5);
+                Biquad ls2 = Biquad::lowshelf(sr, 250.0, 1.0);
+                hs.process_inplace(work.data(), work.size());
+                ls2.process_inplace(work.data(), work.size());
             }
-            Biquad hs = Biquad::highshelf(sr, 4500.0, -6.0);
-            Biquad ls2 = Biquad::lowshelf(sr, 250.0, 2.5);
-            hs.process_inplace(work.data(), work.size());
-            ls2.process_inplace(work.data(), work.size());
         }
 
         const size_t n = work.size();
@@ -933,8 +1172,24 @@ FlacResult mix_and_encode_flac(
         }
     }
 
-    // Studio Production FX
+    // Studio Production FX (Spec 21 §2.2.C: 140Hz -3.0dB low-shelf, 600Hz +2.5dB mid bell, 1800Hz +2.0dB high-shelf, EQ tilt, tape saturation, eased bus compand)
     if (cfg.production_fx) {
+        {
+            Biquad sub_l = Biquad::lowshelf(sr, 140.0, -3.0);
+            Biquad mid_l = Biquad::peaking(sr, 600.0, 2.5, 0.65);
+            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 2.0);
+            sub_l.process_inplace(left.data(), max_len);
+            mid_l.process_inplace(left.data(), max_len);
+            pres_l.process_inplace(left.data(), max_len);
+            if (cfg.channels == 2) {
+                Biquad sub_r = Biquad::lowshelf(sr, 140.0, -3.0);
+                Biquad mid_r = Biquad::peaking(sr, 600.0, 2.5, 0.65);
+                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 2.0);
+                sub_r.process_inplace(right.data(), max_len);
+                mid_r.process_inplace(right.data(), max_len);
+                pres_r.process_inplace(right.data(), max_len);
+            }
+        }
         if (std::abs(cfg.eq_tilt_db) > 0.01) {
             Biquad ls_l = Biquad::lowshelf(sr, 1500.0, cfg.eq_tilt_db);
             Biquad hs_l = Biquad::highshelf(sr, 1500.0, -cfg.eq_tilt_db);
@@ -960,7 +1215,21 @@ FlacResult mix_and_encode_flac(
         apply_bus_compand(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz);
     }
 
-    // Two-pass EBU R128 loudness normalization + true-peak limiter
+    // Optional vintage_lofi bandwidth profile (Spec 21 §5.1.A)
+    if (cfg.codec_profile == "vintage_lofi") {
+        Biquad hp_l = Biquad::highpass(sr, 60.0);
+        Biquad lp_l = Biquad::lowpass(sr, 7500.0);
+        hp_l.process_inplace(left.data(), max_len);
+        lp_l.process_inplace(left.data(), max_len);
+        if (cfg.channels == 2) {
+            Biquad hp_r = Biquad::highpass(sr, 60.0);
+            Biquad lp_r = Biquad::lowpass(sr, 7500.0);
+            hp_r.process_inplace(right.data(), max_len);
+            lp_r.process_inplace(right.data(), max_len);
+        }
+    }
+
+    // Two-pass EBU R128 loudness normalization + post-loudnorm noise floor + true-peak limiter
     double lufs = compute_integrated_lufs(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz);
     if (lufs > -69.5) {
         double delta_db = cfg.loudness_target_lufs - lufs;
@@ -970,6 +1239,16 @@ FlacResult mix_and_encode_flac(
             if (cfg.channels == 2) right[i] *= gain;
         }
     }
+    apply_noise_floor(
+        left.data(),
+        cfg.channels == 2 ? right.data() : nullptr,
+        max_len,
+        cfg.channels,
+        cfg.sample_rate_hz,
+        cfg.noise_floor_db,
+        cfg.noise_floor_type,
+        cfg.noise_seed
+    );
     float ceiling_lin = static_cast<float>(std::pow(10.0, cfg.true_peak_ceiling_dbtp / 20.0));
     apply_lookahead_limiter(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz, ceiling_lin);
 
@@ -1006,14 +1285,86 @@ FlacResult mix_wav_paths_and_encode_flac(
 
     std::vector<StemBuffer> stems;
     stems.reserve(track_wav_paths.size());
-    for (const auto& [track, wav_path] : track_wav_paths) {
+    for (const auto& [track, audio_path] : track_wav_paths) {
         int sr = cfg.sample_rate_hz;
         StemBuffer sb;
         sb.role = track_to_role(track);
-        sb.mono = read_wav_mono(wav_path, sr);
+        sb.mono = read_audio_mono(audio_path, sr);
         stems.push_back(std::move(sb));
     }
     return mix_and_encode_flac(stems, out_flac_path, cfg);
+}
+
+std::vector<MixStemsOutput> mix_stems_batch_native(
+    const std::vector<MixStemsJob>& jobs,
+    int num_workers
+) {
+    if (jobs.empty()) return {};
+    auto track_to_role = [](const std::string& track) -> std::string {
+        if (track == "chords" || track == "V0") return "V0";
+        if (track == "bass" || track == "V1") return "V1";
+        if (track == "melody" || track == "V2") return "V2";
+        if (track == "percussion" || track == "V9") return "V9";
+        return track;
+    };
+
+    std::vector<MixStemsOutput> outputs(jobs.size());
+    int eff_workers = std::max(1, std::min<int>(num_workers, static_cast<int>(jobs.size())));
+    std::atomic<size_t> next_idx{0};
+    std::mutex exc_mutex;
+    std::exception_ptr first_exc = nullptr;
+
+    auto worker_fn = [&]() {
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lock(exc_mutex);
+                if (first_exc) return;
+            }
+            size_t idx = next_idx.fetch_add(1);
+            if (idx >= jobs.size()) return;
+            try {
+                const auto& job = jobs[idx];
+                MixStemsOutput out;
+                out.ordinal = job.ordinal;
+                std::vector<StemBuffer> stems;
+                stems.reserve(job.track_paths.size());
+
+                auto td0 = std::chrono::steady_clock::now();
+                for (const auto& [track, stem_path] : job.track_paths) {
+                    int sr = job.mix_config.sample_rate_hz;
+                    StemBuffer sb;
+                    sb.role = track_to_role(track);
+                    sb.mono = read_audio_mono(stem_path, sr);
+                    stems.push_back(std::move(sb));
+
+                    FlacResult sr_rec;
+                    sr_rec.path = std::filesystem::absolute(std::filesystem::path(stem_path)).string();
+                    sr_rec.sha256 = sha256_file(sr_rec.path);
+                    out.stem_records[track] = std::move(sr_rec);
+                }
+                auto td1 = std::chrono::steady_clock::now();
+                out.decode_ms = std::chrono::duration<double, std::milli>(td1 - td0).count();
+
+                out.mix_flac = mix_and_encode_flac(stems, job.out_mix_flac_path, job.mix_config);
+                outputs[idx] = std::move(out);
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(exc_mutex);
+                if (!first_exc) first_exc = std::current_exception();
+                return;
+            }
+        }
+    };
+
+    if (eff_workers == 1) {
+        worker_fn();
+    } else {
+        std::vector<std::thread> threads;
+        threads.reserve(eff_workers);
+        for (int t = 0; t < eff_workers; ++t) threads.emplace_back(worker_fn);
+        for (auto& th : threads) th.join();
+    }
+    if (first_exc) std::rethrow_exception(first_exc);
+    return outputs;
 }
 
 } // namespace pcg

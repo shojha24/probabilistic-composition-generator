@@ -222,11 +222,18 @@ def _condition_roles(
     )
     selected_roles = []
     joint_counts: Counter[str] = Counter()
-    for melody_included, percussion_included in zip(
+    bass_absent_count = 0
+    for record, melody_included, percussion_included in zip(
+        records,
         melody_plan,
         percussion_plan,
     ):
-        roles = ["V0", "V1"]
+        bass_active = bool(record.get("bass_module_active", True))
+        roles = ["V0"]
+        if bass_active:
+            roles.append("V1")
+        else:
+            bass_absent_count += 1
         if melody_included:
             roles.append("V2")
         if percussion_included:
@@ -242,6 +249,7 @@ def _condition_roles(
         "percussion_percent": float(percussion_percent),
         "melody_target_count": sum(melody_plan),
         "percussion_target_count": sum(percussion_plan),
+        "bass_absent_count": bass_absent_count,
         "melody_selection_seed_domain": "melody-inclusion",
         "percussion_selection_seed_domain": "percussion_quota",
         "joint_inclusion_counts": dict(sorted(joint_counts.items())),
@@ -448,6 +456,8 @@ def _project_one(
     detune_cents: float = 0.0,
     production_fx: bool = True,
     power_chord_distortion: bool = True,
+    noise_floor: bool = True,
+    codec_aug: bool = True,
     stems_data: dict[str, Any] | None = None,
     fluidsynth_bin: str,
     ffmpeg_bin: str,
@@ -471,6 +481,11 @@ def _project_one(
     projected_records: list[dict[str, Any]] = []
     for ordinal, record in enumerate(records):
         roles = selected_roles[ordinal]
+        # Projection Safety Invariant (Spec 20 §3.2): never drop V1 from a song rendered with bass_module_active=True
+        if record.get("bass_module_active", True) and "V1" not in roles:
+            raise ValueError(
+                f"Cannot drop V1 from song {ordinal}: canonical manifest has bass_module_active=True"
+            )
         role_lines = [
             _score_line(blocks[_ROLE_TO_TRACK[role]][ordinal])
             for role in roles
@@ -629,6 +644,8 @@ def _project_one(
                 detune_cents=detune_cents,
                 production_fx=production_fx,
                 power_chord_distortion=power_chord_distortion,
+                noise_floor=noise_floor,
+                codec_aug=codec_aug,
             )
             manifest["sound_design"]["stage"] = "audio"
             manifest["sound_design"]["audio_rendered"] = True
@@ -665,6 +682,8 @@ def project_conditions(
     detune_cents: float = 0.0,
     production_fx: bool = True,
     power_chord_distortion: bool = True,
+    noise_floor: bool = True,
+    codec_aug: bool = True,
     stems_dir: str | Path | None = None,
     fluidsynth_bin: str = "fluidsynth",
     ffmpeg_bin: str = "ffmpeg",
@@ -754,6 +773,8 @@ def project_conditions(
             detune_cents=detune_cents,
             production_fx=production_fx,
             power_chord_distortion=power_chord_distortion,
+            noise_floor=noise_floor,
+            codec_aug=codec_aug,
             stems_data=stems_data,
             fluidsynth_bin=fluidsynth_bin,
             ffmpeg_bin=ffmpeg_bin,
@@ -828,6 +849,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Apply asymmetric tube overdrive to V0 on songs featuring guitar power chords (default: True).",
     )
     parser.add_argument(
+        "--noise-floor",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Apply deterministic per-song room/tape noise floor post-loudnorm (default: True, Spec 20/21).",
+    )
+    parser.add_argument(
+        "--codec-aug",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Apply deterministic lossy MP3/AAC codec round-trip and vintage bandwidth augmentation (default: True, Spec 21 §5.1).",
+    )
+    parser.add_argument(
         "--stems-dir",
         help="Directory to store or reuse shared audio stems (defaults to <out-dir>/_stems).",
     )
@@ -879,6 +912,8 @@ def _main_impl(args: argparse.Namespace) -> None:
         detune_cents=args.detune_cents,
         production_fx=args.production_fx,
         power_chord_distortion=args.power_chord_distortion,
+        noise_floor=args.noise_floor,
+        codec_aug=args.codec_aug,
         stems_dir=args.stems_dir,
         fluidsynth_bin=args.fluidsynth,
         ffmpeg_bin=args.ffmpeg,
