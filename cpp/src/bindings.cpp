@@ -20,7 +20,7 @@ using namespace pcg;
 
 NB_MODULE(pcg_native, m) {
     m.doc() = "Native C++20 acceleration module for probabilistic-composition-generator";
-    m.attr("__version__") = "0.1.0";
+    m.attr("__version__") = "0.6.1";
 
     m.def("derive_seed_fnv1a64", &derive_seed_fnv1a64,
           nb::arg("root_seed"), nb::arg("domain"), nb::arg("ordinal"));
@@ -186,6 +186,9 @@ NB_MODULE(pcg_native, m) {
                 SongAudioJob j;
                 j.ordinal = nb::cast<int64_t>(pj["ordinal"]);
                 j.soundfont_path = nb::cast<std::string>(pj["soundfont_path"]);
+                if (pj.contains("detune_cents") && !pj["detune_cents"].is_none()) {
+                    j.detune_cents = nb::cast<double>(pj["detune_cents"]);
+                }
                 j.selected_roles = nb::cast<std::vector<std::string>>(pj["selected_roles"]);
                 j.render_mix = nb::cast<bool>(pj["render_mix"]);
                 if (pj.contains("out_mix_flac_path") && !pj["out_mix_flac_path"].is_none()) {

@@ -5,10 +5,20 @@ import os
 from contextlib import contextmanager
 from typing import Any
 
+EXPECTED_NATIVE_VERSION = "0.6.1"
+
 try:
     import pcg_native  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover - fallback when native module is absent
     pcg_native = None  # type: ignore[assignment]
+else:
+    _loaded_ver = getattr(pcg_native, "__version__", "unknown")
+    if _loaded_ver != EXPECTED_NATIVE_VERSION:
+        raise RuntimeError(
+            f"Stale pcg_native binary loaded ({getattr(pcg_native, '__file__', 'unknown')}): "
+            f"version {_loaded_ver!r} != expected {EXPECTED_NATIVE_VERSION!r}. "
+            "Rebuild cpp/build and cpp/build-py311."
+        )
 
 _VALID_BACKENDS = ("auto", "native", "python")
 _OVERRIDE_STACK: list[str] = []

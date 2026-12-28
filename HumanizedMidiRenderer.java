@@ -566,20 +566,7 @@ public class HumanizedMidiRenderer {
                         ShortMessage modOff = new ShortMessage();
                         modOff.setMessage(ShortMessage.CONTROL_CHANGE, 2, 1, 0);
                         exprEvents.add(new MidiEvent(modOff, offT));
-
-                        double scoopCents = 40.0 + (Math.abs(rng.nextGaussian()) * 20.0) % 40.0;
-                        double scoopMs = 40.0 + (Math.abs(rng.nextGaussian()) * 15.0) % 30.0;
-                        long scoopTicks = Math.max(4L, Math.round(scoopMs / msPerTick));
-                        scoopTicks = Math.min(scoopTicks, dur / 4);
-                        int bendOffset = (int) Math.round((scoopCents / 200.0) * 8192.0);
-                        int startBend = Math.max(0, 8192 - bendOffset);
-                        int kSteps = 4;
-                        for (int s = 0; s <= kSteps; s++) {
-                            int val = (s == kSteps) ? 8192 : (startBend + ((8192 - startBend) * s) / kSteps);
-                            ShortMessage pb = new ShortMessage();
-                            pb.setMessage(ShortMessage.PITCH_BEND, 2, val & 0x7F, (val >> 7) & 0x7F);
-                            exprEvents.add(new MidiEvent(pb, onT + (scoopTicks * s) / kSteps));
-                        }
+                        // v6.1: Pitch-bend attack scoops (-40..-80c) disabled to prevent CQT pitch-bin smearing
                     } catch (InvalidMidiDataException ignored) {}
                 }
                 events.addAll(exprEvents);

@@ -424,7 +424,7 @@ def test_spec20_sound_design_v1_jitter_and_noise_floor_sampling():
     levels = []
     for i in range(200):
         lvl, ntype = sample_noise_floor_for_ordinal(5678, i)
-        assert -76.0 <= lvl <= -66.0
+        assert -64.0 <= lvl <= -54.0
         assert ntype in ("pink", "tape")
         assert sample_noise_floor_for_ordinal(5678, i) == (lvl, ntype)
         levels.append(lvl)
@@ -503,7 +503,7 @@ def test_spec20_g9_dsp_filter_graph_and_native_ffmpeg_parity(tmp_path):
     cmd = captured["cmd"]
     assert "lowshelf=f=140:g=-4.0:t=q" in cmd
     assert "equalizer=f=650:t=q:w=0.65:g=5.8" in cmd
-    assert "highshelf=f=1800:g=3.6:t=q" in cmd
+    assert "highshelf=f=1800:g=2.6:t=q" in cmd
     assert "compand=attacks=0.008:decays=0.12:points=-80/-80|-54/-54|-30/-18|-14/-11|0/-9.5" in cmd
     assert "anoisesrc=color=pink" in cmd
     assert "highpass=f=150,lowpass=f=6500" in cmd

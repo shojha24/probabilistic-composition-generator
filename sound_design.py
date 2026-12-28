@@ -310,8 +310,8 @@ def sample_gain_jitter_for_ordinal(
 def sample_noise_floor_for_ordinal(
     root_seed: int,
     ordinal: int,
-    min_db: float = -76.0,
-    max_db: float = -66.0,
+    min_db: float = -64.0,
+    max_db: float = -54.0,
 ) -> tuple[float, str]:
     """Deterministically sample per-song room/tape noise floor level (dBFS) and profile (Spec 21/22)."""
     seed = derive_seed(root_seed, "noise-floor", ordinal)
@@ -361,7 +361,7 @@ def sample_codec_profile_for_ordinal(
 def sample_detune_for_ordinal(
     root_seed: int,
     ordinal: int,
-    detune_cents: float = 35.0,
+    detune_cents: float = 15.0,
 ) -> float:
     """Deterministically sample micro-tuning pitch drift in cents."""
     if detune_cents <= 0.0:

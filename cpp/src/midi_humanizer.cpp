@@ -654,26 +654,7 @@ void humanize_events(std::vector<MidiEv>& events, JavaRandom& rng) {
                 mod_off.data2 = 0;
                 mod_off.seq_id = next_seq++;
                 expr_events.push_back(mod_off);
-
-                // Subtle 14-bit Pitch Bend attack scoop (-40..-80 cents over 40..70 ms -> center 8192)
-                double scoop_cents = 40.0 + std::fmod(std::abs(rng.next_gaussian()) * 20.0, 40.0);
-                double scoop_ms = 40.0 + std::fmod(std::abs(rng.next_gaussian()) * 15.0, 30.0);
-                int64_t scoop_ticks = std::max<int64_t>(4, std::llround(scoop_ms / ms_per_tick));
-                scoop_ticks = std::min<int64_t>(scoop_ticks, dur / 4);
-                int bend_offset = static_cast<int>(std::llround((scoop_cents / 200.0) * 8192.0));
-                int start_bend = std::max(0, 8192 - bend_offset);
-                constexpr int kSteps = 4;
-                for (int s = 0; s <= kSteps; ++s) {
-                    int val = (s == kSteps) ? 8192 : (start_bend + ((8192 - start_bend) * s) / kSteps);
-                    MidiEv pb;
-                    pb.tick = on_t + (scoop_ticks * s) / kSteps;
-                    pb.kind = EvKind::PitchBend;
-                    pb.channel = 2;
-                    pb.data1 = static_cast<uint8_t>(val & 0x7F);
-                    pb.data2 = static_cast<uint8_t>((val >> 7) & 0x7F);
-                    pb.seq_id = next_seq++;
-                    expr_events.push_back(pb);
-                }
+                // v6.1: Pitch-bend attack scoops (-40..-80c) disabled to prevent CQT pitch-bin smearing
             }
             events.insert(events.end(), expr_events.begin(), expr_events.end());
         }

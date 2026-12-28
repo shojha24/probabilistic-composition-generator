@@ -85,7 +85,7 @@ python3 target_corpus_gen.py \
   --bimodal-natural-ratio 0.60 \
   --triad-target-scale 1.0 \
   --sustained-inversion-rate 0.02 \
-  --no-chord-rate 0.045 \
+  --no-chord-rate 0.036 \
   --macro-structure-rate 0.85 \
   --slice-inversions \
   --debug \
@@ -140,8 +140,9 @@ python3 render.py \
 ### Step 3: Project Conditions & Multi-SoundFont Audio Render with Low-End DSP & Production FX
 /
 - Reuses canonical V0/V1/V2/V9 blocks without symbolic regeneration.
-- **Multi-SoundFont Per-Stem Rotation (`--per-stem-soundfonts`, default True, Spec 22 §5.1)**: Deterministically samples an independent GM SoundFont per role (`V0`, `V1`, `V2`, `V9`) per song ordinal, recording full per-role SoundFont attributions in `soundfonts_by_role`.
-- **Expressive `V2` Lead & Vocal-Band DSP (Spec 22 §5.2)**: Sustained `V2` vocal/lead notes emit CC1 vibrato and 14-bit pitch-bend attack scoops; `V2` audio stems receive a vocal-formant contour (`220 Hz` HPF, `1200 Hz +1.5 dB` presence bell, `5500 Hz` LPF).
+- **Multi-SoundFont Song Rotation (v6.1 default `--no-per-stem-soundfonts`; optional `--per-stem-soundfonts`)**: Deterministically rotates GM SoundFonts per song ordinal (keeping cross-stem levels/tails consistent for v6.1), with optional per-role SoundFont mixing via `--per-stem-soundfonts`.
+- **Zero-Time-Drift FluidSynth Micro-Tuning (`--detune-cents 15.0`, v6.1)**: Applies per-song micro-tuning pitch-only inside FluidSynth (`fluid_synth_activate_octave_tuning`) instead of `asetrate/aresample`, guaranteeing 0.0s chord-label drift across long songs.
+- **Expressive `V2` Lead & Vocal-Band DSP (Spec 22 §5.2 / v6.1)**: Sustained `V2` vocal/lead notes emit gentle CC1 vibrato (pitch-bend scoops disabled in v6.1 to prevent CQT bin smearing); `V2` audio stems receive a vocal-formant contour (`220 Hz` HPF, `1200 Hz +1.5 dB` presence bell, `9000 Hz` LPF preserving upper extensions).
 - **Low-End Mix Engineering & DSP (Spec 18 §2)**:
   - **Split-Band Dry Low-End Reverb Anchor**: Wet convolution path applies a high-pass filter at 150 Hz (`highpass=f=150`) before RIR convolution, keeping sub-150 Hz bass fundamentals completely dry, punchy, and phase-coherent.
   - **Bass Amp Drive & Cabinet Saturation**: FFmpeg filter on `V1` applies soft cubic saturation (`aeval='val(0)-0.05*val(0)^3'`), 120 Hz low-shelf warmth (`lowshelf=f=120:g=2.0`), and 3500 Hz low-pass filter (`lowpass=f=3500`) to remove harsh GM click noise.
@@ -186,12 +187,12 @@ python3 tools/project_condition_corpus.py \
   --soundfont "${FALLBACK_SOUNDFONT}" \
   --gain-jitter-db 3.0 \
   --reverb \
-  --detune-cents 35.0 \
+  --detune-cents 15.0 \
   --production-fx \
   --power-chord-distortion \
   --noise-floor \
   --codec-aug \
-  --per-stem-soundfonts
+  --no-per-stem-soundfonts
 ```
 
 ### Step 4: Extract CQT Features & Pretrain ChordFormer

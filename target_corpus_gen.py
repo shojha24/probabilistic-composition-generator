@@ -74,7 +74,7 @@ RARE_TRIAD_TARGETS: Dict[str, Dict[str, int]] = {
         "augmented": 800,
         "diminished": 1_000,
         "1": 3_000,
-        "5": 10_500,
+        "5": 10_200,
         "sus4": 4_500,
     },
 }
@@ -1199,7 +1199,13 @@ class TargetChordGenerator(ChordGenerator):
         prototypes: Dict[str, List[dict]] = {}
         proto_states: Dict[str, List[str]] = {}
         min_repeat_count = min(section_counts.values())
-        rare_cell_triads = ("augmented", "diminished", "sus2")
+        rare_cell_triads = ("augmented", "diminished")
+        # v6.1: Empirical minor-start states so tiled A/B cells preserve Real ~22% minor share
+        l0_counts = self.stage1["level0"]["counts"]
+        minor_start_dist = {
+            st: cnt for st, cnt in l0_counts.items()
+            if st.endswith("_minor") and cnt > 0
+        }
 
         for sec in unique_order:
             sec_len = max(slot_lengths[i] for i, s in enumerate(form) if s == sec)
@@ -1213,8 +1219,8 @@ class TargetChordGenerator(ChordGenerator):
             )
 
             if use_cell_loop:
-                # Spec 22 §4.2: Sub-section 4/8-chord Markov-bridged cell looping for pop_rock A/B
-                cell_len = 4 if self.rng.random() < 0.45 else 8
+                # Spec 22 §4.2 / v6.1: Sub-section 4/8-chord Markov-bridged cell looping for pop_rock A/B
+                cell_len = 4 if self.rng.random() < 0.35 else 8
                 cell_len = min(cell_len, sec_len)
                 cell_hist = TargetGenState()
                 cell_events: List[dict] = []
@@ -1229,6 +1235,8 @@ class TargetChordGenerator(ChordGenerator):
                     if t == 0:
                         if shared_palette and self.rng.random() < 0.70:
                             chosen_state = self.rng.choice(sorted(shared_palette))
+                        elif sec == "A" and minor_start_dist and self.rng.random() < 0.25:
+                            chosen_state = weighted_choice(minor_start_dist, self.rng)
                         else:
                             chosen_state = self._first_state()
                         if cell_len == 4 and _is_rare_cell_state(chosen_state):

@@ -37,7 +37,7 @@ CQT_BINS = 288
 CQT_BPO = 36
 CQT_FMIN_NOTE = "F#0"
 
-# Spec 22 §7 Hard Acceptance Gates
+# Spec 22 / v6.1 Hard Acceptance Gates
 GATES: dict[str, tuple[float, float]] = {
     "cqt_mean": (-0.420, -0.405),
     "cqt_std": (0.140, 0.152),
@@ -46,11 +46,15 @@ GATES: dict[str, tuple[float, float]] = {
     "cqt_high": (-0.492, -0.474),
     "n_mean": (-0.71, -0.64),
     "delta_n": (0.24, 0.30),
+    "n_frame_share": (0.038, 0.058),
+    "mean_abs_tail_sec": (0.0, 3.5),
     "pop_unique_chords": (8.5, 11.0),
     "pop_top4_share": (0.76, 0.84),
     "pop_adj_4loop_rate": (0.10, 0.16),
     "five_share": (0.022, 0.030),
     "inv_rate": (0.080, 0.098),
+    "min_share": (0.190, 0.250),
+    "sus2_share": (0.0040, 0.0150),
     "per_stem_sf_diversity": (0.85, 1.00),
 }
 
@@ -105,6 +109,8 @@ def compute_symbolic_metrics(
     total_non_n_dur = 0.0
     five_dur = 0.0
     inv_dur = 0.0
+    min_dur = 0.0
+    sus2_dur = 0.0
     total_transitions = 0
     attested_transitions = 0
 
@@ -123,6 +129,10 @@ def compute_symbolic_metrics(
                 total_non_n_dur += dur
                 if ev.get("triad") == "5":
                     five_dur += dur
+                elif ev.get("triad") == "minor":
+                    min_dur += dur
+                elif ev.get("triad") == "sus2":
+                    sus2_dur += dur
                 if ev.get("bass_interval", 0) not in (0, None):
                     inv_dur += dur
 
@@ -136,6 +146,8 @@ def compute_symbolic_metrics(
     return {
         "five_share": five_dur / max(1e-9, total_non_n_dur),
         "inv_rate": inv_dur / max(1e-9, total_non_n_dur),
+        "min_share": min_dur / max(1e-9, total_non_n_dur),
+        "sus2_share": sus2_dur / max(1e-9, total_non_n_dur),
         "markov_attestation_rate": attested_transitions / max(1, total_transitions),
         "total_transitions": total_transitions,
         "attested_transitions": attested_transitions,
@@ -163,12 +175,19 @@ def extract_cqt_stats_for_song(args: tuple[str, list[dict[str, Any]]]) -> dict[s
 
     n_frames = cqt_norm.shape[0]
     times = np.arange(n_frames, dtype=np.float64) * (CQT_HOP / CQT_SR)
+    audio_dur = len(y) / float(CQT_SR)
+    lab_end = max((float(ev.get("time_end", 0.0)) for ev in events), default=0.0)
+    abs_tail_sec = abs(audio_dur - lab_end)
+
     is_n = np.zeros(n_frames, dtype=bool)
     for ev in events:
         if ev.get("is_no_chord") or ev.get("harte") == "N":
             t0 = float(ev.get("time_start", 0.0))
             t1 = float(ev.get("time_end", 0.0))
             is_n |= (times >= t0) & (times < t1)
+    # Trailing frames past lab_end are also labeled N by ChordFormer
+    if lab_end > 0.0:
+        is_n |= (times >= lab_end)
 
     chord_mask = ~is_n
     n_sum = float(cqt_norm[is_n].sum()) if np.any(is_n) else 0.0
@@ -178,6 +197,7 @@ def extract_cqt_stats_for_song(args: tuple[str, list[dict[str, Any]]]) -> dict[s
 
     return {
         "n_frames": n_frames,
+        "abs_tail_sec": abs_tail_sec,
         "song_std": float(cqt_norm.std()),
         "sum_all": float(cqt_norm.sum()),
         "sum_sq_all": float(np.square(cqt_norm).sum()),
@@ -223,12 +243,17 @@ def evaluate_gates(metrics: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]
     check_range("cqt_high", "G2: CQT High (180-288)", "-0.483")
     check_range("n_mean", "G3: N-Frame CQT Mean", "-0.688")
     check_range("delta_n", "G3: Chord - N Contrast (Δ_N)", "0.281")
+    check_range("n_frame_share", "G3: N-Frame Total Share (incl. tail)", "0.0472")
+    check_range("mean_abs_tail_sec", "G3: Mean |Audio - Lab| Tail (s)", "<=3.5s")
     check_range("pop_unique_chords", "G4: Pop/Rock Unique Chords/Song", "9.32")
     check_range("pop_top4_share", "G4: Pop/Rock Top-4 Chord Share", "0.811")
     check_range("pop_adj_4loop_rate", "G4: Pop/Rock Adj 4-Loop Rate", "0.136")
     check_range("five_share", "G6: Power Chord ('5') Share", "0.0255")
     check_range("inv_rate", "G6: Inversion Rate", "0.0818")
-    check_range("per_stem_sf_diversity", "G7: Per-Stem SF Diversity (>=2 SFs)", ">=0.85")
+    check_range("min_share", "G6: Minor Triad Share", "0.2220")
+    check_range("sus2_share", "G6: Sus2 Triad Share", "0.0050")
+    if metrics.get("per_stem_soundfonts", False):
+        check_range("per_stem_sf_diversity", "G7: Per-Stem SF Diversity (>=2 SFs)", ">=0.85")
 
     markov_ok = metrics.get("markov_attestation_rate", 0.0) >= 0.995
     if not markov_ok:
@@ -250,7 +275,8 @@ def run_preflight(
     num_pop: int = 85,
     num_jazz: int = 15,
     seed: int = 22001,
-    detune_cents: float = 35.0,
+    detune_cents: float = 15.0,
+    per_stem_soundfonts: bool = False,
     soundfont_dir: Path | None = None,
     workers: int = 8,
 ) -> tuple[bool, dict[str, Any]]:
@@ -274,7 +300,7 @@ def run_preflight(
         bimodal_natural_ratio=0.60,
         triad_target_scale=1.0,
         sustained_inversion_rate=0.02,
-        no_chord_rate=0.045,
+        no_chord_rate=0.036,
         macro_structure_rate=0.85,
         slice_inversions=True,
         random_tonic=True,
@@ -327,7 +353,7 @@ def run_preflight(
         cwd=str(REPO_ROOT),
     )
 
-    print(f"[preflight] 3/4 Projecting & rendering naturalistic audio (detune={detune_cents}c, {len(sfs)} SFs, per-stem=True)...", flush=True)
+    print(f"[preflight] 3/4 Projecting & rendering naturalistic audio (detune={detune_cents}c, {len(sfs)} SFs, per-stem={per_stem_soundfonts})...", flush=True)
     cond_dir = out_dir / "conditions"
     subprocess.run(
         [
@@ -348,7 +374,7 @@ def run_preflight(
             "--power-chord-distortion",
             "--noise-floor",
             "--codec-aug",
-            "--per-stem-soundfonts",
+            "--per-stem-soundfonts" if per_stem_soundfonts else "--no-per-stem-soundfonts",
         ],
         check=True,
         cwd=str(REPO_ROOT),
@@ -402,12 +428,15 @@ def run_preflight(
     n_mean = sum(s.get("n_sum", 0.0) for s in song_stats) / max(1, n_cnt)
     ch_mean = sum(s.get("ch_sum", 0.0) for s in song_stats) / max(1, ch_cnt)
     delta_n = ch_mean - n_mean
+    n_frame_share = n_cnt / max(1, n_cnt + ch_cnt)
+    mean_abs_tail_sec = float(np.mean([s.get("abs_tail_sec", 0.0) for s in song_stats]))
 
     metrics: dict[str, Any] = {
         "elapsed_seconds": round(time.time() - t0, 2),
         "num_pop": num_pop,
         "num_jazz": num_jazz,
         "seed": seed,
+        "per_stem_soundfonts": per_stem_soundfonts,
         "cqt_mean": cqt_mean,
         "cqt_std": cqt_std,
         "cqt_bass": cqt_bass,
@@ -416,6 +445,8 @@ def run_preflight(
         "n_mean": n_mean,
         "chord_mean": ch_mean,
         "delta_n": delta_n,
+        "n_frame_share": n_frame_share,
+        "mean_abs_tail_sec": mean_abs_tail_sec,
         "per_stem_sf_diversity": per_stem_div,
         **macro_metrics,
         **sym_metrics,
@@ -444,7 +475,8 @@ def main() -> None:
     parser.add_argument("--num-pop", type=int, default=85, help="Number of pop_rock songs (default: 85).")
     parser.add_argument("--num-jazz", type=int, default=15, help="Number of jazz songs (default: 15).")
     parser.add_argument("--seed", type=int, default=22001, help="Root seed (default: 22001).")
-    parser.add_argument("--detune-cents", type=float, default=35.0, help="Song-level micro-tuning range in cents (default: 35.0).")
+    parser.add_argument("--detune-cents", type=float, default=15.0, help="Song-level pitch-only micro-tuning range in cents (default: 15.0).")
+    parser.add_argument("--per-stem-soundfonts", action=argparse.BooleanOptionalAction, default=False, help="Enable per-stem SoundFont mixing (default: False in v6.1).")
     parser.add_argument("--soundfont-dir", default=None, help="SoundFont directory (default: ./soundfonts).")
     parser.add_argument("--workers", type=int, default=8, help="Parallel CQT extraction workers (default: 8).")
     args = parser.parse_args()
@@ -455,6 +487,7 @@ def main() -> None:
         num_jazz=args.num_jazz,
         seed=args.seed,
         detune_cents=args.detune_cents,
+        per_stem_soundfonts=args.per_stem_soundfonts,
         soundfont_dir=Path(args.soundfont_dir) if args.soundfont_dir else None,
         workers=args.workers,
     )

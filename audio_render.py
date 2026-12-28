@@ -343,7 +343,7 @@ def _mix_flac(
     sample_rate = profile["sample_rate_hz"]
 
     v1_filter = "aeval='val(0)-0.05*val(0)*val(0)*val(0)':c=same,lowpass=f=3500"
-    v2_filter = "highpass=f=220,equalizer=f=1200:t=q:w=1.0:g=1.5,lowpass=f=5500"
+    v2_filter = "highpass=f=220,equalizer=f=1200:t=q:w=1.0:g=1.5,lowpass=f=9000"
 
     for index, (track, wav_path) in enumerate(wav_paths):
         input_args.extend(["-i", str(wav_path)])
@@ -422,7 +422,7 @@ def _mix_flac(
     # Studio production FX (Spec 22 §3.1 calibrated: 140Hz -4.0dB low-shelf, 650Hz +5.8dB mid bell, 1800Hz +3.6dB high-shelf, EQ tilt, tape saturation, bracketed bus compand)
     if production_fx:
         filters.append(
-            f"{current_label}lowshelf=f=140:g=-4.0:t=q,equalizer=f=650:t=q:w=0.65:g=5.8,highshelf=f=1800:g=3.6:t=q[brightened]"
+            f"{current_label}lowshelf=f=140:g=-4.0:t=q,equalizer=f=650:t=q:w=0.65:g=5.8,highshelf=f=1800:g=2.6:t=q[brightened]"
         )
         current_label = "[brightened]"
         if abs(eq_tilt_db) > 0.01:
@@ -570,14 +570,14 @@ def _apply_production_room_air_fallback(
     sos_bp = butter(2, [70.0, min(2500.0, 0.45 * sr)], btype="bandpass", fs=sr, output="sos")
     air = sosfilt(sos_bp, air).astype(np.float32)
     air_rms = float(np.sqrt(np.mean(air.astype(np.float64) ** 2) + 1e-12))
-    air_sig = (0.075 / air_rms) * env_shaped * air
+    air_sig = (0.050 / air_rms) * env_shaped * air
 
     in_rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2) + 1e-12))
-    tanh_norm = float(1.0 / np.tanh(3.6))
+    tanh_norm = float(1.0 / np.tanh(3.0))
     if channels == 2:
-        out = np.tanh(3.6 * frames) * tanh_norm + air_sig[:, None]
+        out = np.tanh(3.0 * frames) * tanh_norm + air_sig[:, None]
     else:
-        out = np.tanh(3.6 * mono) * tanh_norm + air_sig
+        out = np.tanh(3.0 * mono) * tanh_norm + air_sig
 
     # Match input RMS (-18 LUFS) and apply true-peak ceiling
     out_rms = float(np.sqrt(np.mean(out.astype(np.float64) ** 2) + 1e-12))
@@ -855,7 +855,7 @@ def render_audio_bundle(
     power_chord_distortion: bool = False,
     noise_floor: bool = False,
     codec_aug: bool = False,
-    per_stem_soundfonts: bool = True,
+    per_stem_soundfonts: bool = False,
 ) -> dict[str, Any]:
     """Render role stems and full mixes from a MIDI manifest."""
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -1013,6 +1013,7 @@ def render_audio_bundle(
             native_jobs.append({
                 "ordinal": ordinal,
                 "soundfont_path": str(song_sf),
+                "detune_cents": float(song_detune),
                 "selected_roles": list(selected_roles),
                 "render_mix": bool(render_mix),
                 "out_mix_flac_path": str(song_dir / "mix.flac") if render_mix else None,
@@ -1025,7 +1026,7 @@ def render_audio_bundle(
                     "true_peak_ceiling_dbtp": float(effective_profile["true_peak_ceiling_dbtp"]),
                     "role_gains_db": {str(k): float(v) for k, v in song_gains.items()},
                     "reverb": reverb_norm,
-                    "detune_cents": float(song_detune),
+                    "detune_cents": 0.0, # v6.1: applied pitch-only in FluidSynth (zero time-stretch)
                     "production_fx": bool(production_fx),
                     "eq_tilt_db": float(song_eq_tilt),
                     "v0_cab_presence_db": float(song_v0_cab),
@@ -1180,6 +1181,7 @@ def _mix_song_from_stems(
     power_chord_distortion: bool = False,
     noise_floor: bool = False,
     codec_aug: bool = False,
+    stems_detuned: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     song_dir.mkdir(parents=True, exist_ok=True)
     selected_tracks = [
@@ -1220,7 +1222,7 @@ def _mix_song_from_stems(
     mix_kwargs: dict[str, Any] = {}
     if reverb is not None:
         mix_kwargs["reverb"] = reverb
-    if abs(song_detune) > 0.001:
+    if not stems_detuned and abs(song_detune) > 0.001:
         mix_kwargs["detune_cents"] = song_detune
     if production_fx:
         mix_kwargs["production_fx"] = True
@@ -1289,7 +1291,8 @@ def mix_audio_bundle_from_stems(
     power_chord_distortion: bool = False,
     noise_floor: bool = False,
     codec_aug: bool = False,
-    per_stem_soundfonts: bool = True,
+    per_stem_soundfonts: bool = False,
+    stems_detuned: bool = False,
 ) -> dict[str, Any]:
     """Mix pre-rendered role stems into full condition mixes."""
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -1349,6 +1352,7 @@ def mix_audio_bundle_from_stems(
             song_pcd,
             noise_floor,
             codec_aug,
+            stems_detuned,
         ))
 
     total = len(records)
@@ -1383,6 +1387,7 @@ def mix_audio_bundle_from_stems(
             song_pcd,
             _noise_floor,
             _codec_aug,
+            _stems_detuned,
         ) in song_args:
             selected_tracks = [ROLE_TO_TRACK[role] for role in selected_roles]
             missing = [
@@ -1430,7 +1435,7 @@ def mix_audio_bundle_from_stems(
                     "true_peak_ceiling_dbtp": float(effective_profile["true_peak_ceiling_dbtp"]),
                     "role_gains_db": {str(k): float(v) for k, v in song_gains.items()},
                     "reverb": reverb_norm,
-                    "detune_cents": float(song_detune),
+                    "detune_cents": 0.0 if stems_detuned else float(song_detune),
                     "production_fx": bool(production_fx),
                     "eq_tilt_db": float(song_eq_tilt),
                     "v0_cab_presence_db": float(song_v0_cab),

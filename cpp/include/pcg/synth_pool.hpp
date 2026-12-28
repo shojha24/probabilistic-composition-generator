@@ -20,6 +20,7 @@ struct SongStemInput {
 struct SongAudioJob {
     int64_t ordinal = 0;
     std::string soundfont_path;
+    double detune_cents = 0.0; // v6.1: pitch-only FluidSynth tuning (zero time-stretch / label drift)
     std::vector<SongStemInput> stems;
     std::vector<std::string> selected_roles;
     bool render_mix = true;

@@ -63,10 +63,10 @@ def _read_flac_mono(path: Path, sr: int = 22050) -> np.ndarray:
 
 def test_spec22_sound_design_defaults_and_samplers():
     """Verify Spec 22 noise floor [-64, -52], amp weights, high_gain_metal drive, detune 35c, and V0 cab presence."""
-    # Noise floor [-76, -66] dBFS (preserves ~53 dB SNR at -18 LUFS -> N_mean ~ -0.66, Δ_N ~ 0.26)
+    # Noise floor [-64, -54] dBFS (preserves Real N_mean ~ -0.68, Δ_N ~ 0.27 at -18 LUFS)
     levels = [sample_noise_floor_for_ordinal(22001, i)[0] for i in range(100)]
-    assert all(-76.0 <= lv <= -66.0 for lv in levels)
-    assert min(levels) < -73.0 and max(levels) > -69.0
+    assert all(-64.0 <= lv <= -54.0 for lv in levels)
+    assert min(levels) < -61.0 and max(levels) > -57.0
 
     # Amp profile weights: classic_rock 35%, high_gain_metal 35%, clean_crunch 20%, acoustic_dry 10%
     counts: dict[str, int] = {}
@@ -79,10 +79,10 @@ def test_spec22_sound_design_defaults_and_samplers():
     assert 20 <= counts.get("acoustic_dry", 0) <= 65
     assert "tanh(3.2*val(0))" in POWER_CHORD_AMP_FILTERS["high_gain_metal"]
 
-    # Detune default 35.0 cents
+    # Detune default 15.0 cents (v6.1: < 0.45 CQT bins, pitch-only in FluidSynth)
     detunes = [sample_detune_for_ordinal(22001, i) for i in range(100)]
-    assert max(abs(d) for d in detunes) > 25.0
-    assert all(-35.0 <= d <= 35.0 for d in detunes)
+    assert max(abs(d) for d in detunes) > 10.0
+    assert all(-15.0 <= d <= 15.0 for d in detunes)
 
     # V0 cab presence +/- 1.5 dB
     cabs = [sample_v0_cab_presence_for_ordinal(22001, i) for i in range(100)]
@@ -142,10 +142,12 @@ def test_spec22_subsection_cell_looping_and_quotas():
     assert sym["markov_attestation_rate"] >= 0.995, f"Unattested Markov transition: {sym}"
     assert 0.022 <= sym["five_share"] <= 0.030, f"five_share out of gate: {sym}"
     assert 0.080 <= sym["inv_rate"] <= 0.098, f"inv_rate out of gate: {sym}"
+    assert sym["min_share"] >= 0.190, f"min_share starved: {sym}"
+    assert sym["sus2_share"] >= 0.0040, f"sus2_share starved: {sym}"
 
 
-def test_spec22_melody_power_chord_weak_beat_thirds():
-    """Verify Spec 22 §5.4: ~20% of pop_rock '5' chords permit weak/offbeat melodic 3/b3, while strong beats stay masked."""
+def test_spec22_melody_power_chord_strict_third_masking():
+    """Verify v6.1 rollback: pop_rock '5' chords strictly mask melodic 3/b3 on BOTH strong and weak beats."""
     chords = [
         {
             "root_interval": 0,
@@ -163,22 +165,16 @@ def test_spec22_melody_power_chord_weak_beat_thirds():
         for _ in range(50)
     ]
     prog = {"genre": "pop_rock", "tonic_pc": 0, "bpm": 120, "chords": chords}
-    weak_with_thirds = 0
     for idx in range(50):
-        # Strong beat must NEVER allow 3/b3
-        strong_cands = enumerate_melody_candidates(prog, event_index=idx, metric_strength="strong")
-        for c in strong_cands:
-            if c.midi is not None:
-                assert (c.midi % 12) not in {3, 4}
-        # Weak beat should allow 3/b3 on ~20% of '5' chords
-        weak_cands = enumerate_melody_candidates(prog, event_index=idx, metric_strength="weak")
-        if any(c.midi is not None and (c.midi % 12) in {3, 4} for c in weak_cands):
-            weak_with_thirds += 1
-    assert 6 <= weak_with_thirds <= 14, f"Expected ~10/50 (20%) '5' chords with weak-beat 3rds, got {weak_with_thirds}"
+        for metric in ("strong", "weak", "offbeat"):
+            cands = enumerate_melody_candidates(prog, event_index=idx, metric_strength=metric)
+            for c in cands:
+                if c.midi is not None:
+                    assert (c.midi % 12) not in {3, 4}, f"Leaked 3rd on '5' chord ({metric})"
 
 
 def test_spec22_per_stem_soundfont_diversity_and_cli():
-    """Verify G7: >=85% of songs mix >=2 distinct SoundFonts across V0/V1/V2/V9 and CLI defaults to True."""
+    """Verify G7 helper still mixes >=2 SFs when enabled, and v6.1 CLI defaults --per-stem-soundfonts to False."""
     sfs = [Path(f"/fake/sf_{i}.sf2") for i in range(4)]
     multi = 0
     for ordinal in range(100):
@@ -189,9 +185,9 @@ def test_spec22_per_stem_soundfont_diversity_and_cli():
 
     parser = build_parser()
     args = parser.parse_args(["--canonical", "dummy.txt", "--out-dir", "out"])
-    assert args.per_stem_soundfonts is True
-    args_off = parser.parse_args(["--canonical", "dummy.txt", "--out-dir", "out", "--no-per-stem-soundfonts"])
-    assert args_off.per_stem_soundfonts is False
+    assert args.per_stem_soundfonts is False
+    args_on = parser.parse_args(["--canonical", "dummy.txt", "--out-dir", "out", "--per-stem-soundfonts"])
+    assert args_on.per_stem_soundfonts is True
 
 
 def test_spec22_midi_v2_expressivity_and_bare_unison_pedal(tmp_path):
@@ -241,7 +237,7 @@ def test_spec22_midi_v2_expressivity_and_bare_unison_pedal(tmp_path):
             i += 1
 
     assert any(35 <= v <= 65 for v in cc1_vals), f"Missing V2 CC1 vibrato (35..65), got {cc1_vals}"
-    assert pb_count >= 5, f"Missing V2 pitch-bend scoop ramp, got {pb_count} events"
+    assert pb_count == 0, f"v6.1: V2 pitch-bend scoops must be disabled, got {pb_count} events"
     # Only the C major triad should press CC64=127; the bare unison must emit CC64=0 (not 127)
     assert cc64_down == 1, f"Expected exactly 1 CC64=127 (triad only, not unison), got {cc64_down}"
     assert cc64_up >= 2, f"Expected CC64=0 release + unison boundary lift, got {cc64_up}"

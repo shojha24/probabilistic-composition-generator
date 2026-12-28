@@ -34,6 +34,9 @@ struct FluidApi {
     int (*player_play)(void*) = nullptr;
     int (*player_stop)(void*) = nullptr;
     int (*player_get_status)(void*) = nullptr;
+    int (*activate_octave_tuning)(void*, int, int, const char*, const double*, int) = nullptr;
+    int (*activate_tuning)(void*, int, int, int, int) = nullptr;
+    int (*deactivate_tuning)(void*, int, int) = nullptr;
 
     static const FluidApi& get() {
         static FluidApi api = []() {
@@ -58,6 +61,9 @@ struct FluidApi {
             a.player_play = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_play"));
             a.player_stop = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_stop"));
             a.player_get_status = reinterpret_cast<int(*)(void*)>(dlsym(a.handle, "fluid_player_get_status"));
+            a.activate_octave_tuning = reinterpret_cast<int(*)(void*, int, int, const char*, const double*, int)>(dlsym(a.handle, "fluid_synth_activate_octave_tuning"));
+            a.activate_tuning = reinterpret_cast<int(*)(void*, int, int, int, int)>(dlsym(a.handle, "fluid_synth_activate_tuning"));
+            a.deactivate_tuning = reinterpret_cast<int(*)(void*, int, int)>(dlsym(a.handle, "fluid_synth_deactivate_tuning"));
             if (!a.new_settings || !a.new_synth || !a.sfload || !a.write_float || !a.new_player) {
                 throw std::runtime_error("Missing symbols in libfluidsynth");
             }
@@ -74,11 +80,25 @@ void synthesize_stem(
     void* synth,
     const SongStemInput& stem,
     int sample_rate_hz,
+    double detune_cents,
     std::vector<float>& out_left,
     std::vector<float>& out_right,
     std::vector<float>& out_mono
 ) {
     api.system_reset(synth);
+    // v6.1: Pitch-only micro-tuning in FluidSynth (zero time-stretch / zero label drift)
+    if (std::abs(detune_cents) > 0.001 && stem.role != "V9" && api.activate_octave_tuning && api.activate_tuning) {
+        double pitches[12];
+        for (int i = 0; i < 12; ++i) pitches[i] = detune_cents;
+        api.activate_octave_tuning(synth, 0, 0, "detune", pitches, 1);
+        for (int ch = 0; ch < 16; ++ch) {
+            if (ch != 9) api.activate_tuning(synth, ch, 0, 0, 1);
+        }
+    } else if (api.deactivate_tuning) {
+        for (int ch = 0; ch < 16; ++ch) {
+            api.deactivate_tuning(synth, ch, 1);
+        }
+    }
     void* player = api.new_player(synth);
     if (!player) throw std::runtime_error("new_fluid_player failed");
 
@@ -112,8 +132,8 @@ void synthesize_stem(
         ++play_blocks;
     }
 
-    // Tail decay matching FluidSynth -F (until voices silent or max 3s)
-    const int max_tail_blocks = std::max(1, (sample_rate_hz * 3) / kBlock);
+    // Tail decay matching FluidSynth -F (until voices silent or max 1.0s to prevent trailing N inflation)
+    const int max_tail_blocks = std::max(1, (sample_rate_hz * 1) / kBlock);
     for (int t = 0; t < max_tail_blocks; ++t) {
         if (api.active_voice_count && api.active_voice_count(synth) == 0) break;
         api.write_float(synth, kBlock, blk_l, 0, 1, blk_r, 0, 1);
@@ -323,7 +343,7 @@ std::vector<SongAudioOutput> render_audio_batch_native(
                 const SongAudioJob& job = jobs[task.job_idx];
                 const SongStemInput& stem = job.stems[task.stem_idx];
                 auto ts0 = std::chrono::steady_clock::now();
-                synthesize_stem(api, synth, stem, job.mix_config.sample_rate_hz, buf_l, buf_r, buf_mono);
+                synthesize_stem(api, synth, stem, job.mix_config.sample_rate_hz, job.detune_cents, buf_l, buf_r, buf_mono);
                 auto ts1 = std::chrono::steady_clock::now();
                 double stem_synth_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
 

@@ -1017,8 +1017,14 @@ FlacResult mix_and_encode_flac(
     }
 
     size_t max_len = 0;
+    size_t v0_len = 0;
     for (const auto& s : stems) {
         if (s.mono.size() > max_len) max_len = s.mono.size();
+        if (s.role == "V0" && s.mono.size() > v0_len) v0_len = s.mono.size();
+    }
+    // v6.1: Never let a trailing V9 cymbal/percussion ring pad the mix past V0 (chords) duration
+    if (v0_len > 0 && max_len > v0_len) {
+        max_len = v0_len;
     }
     if (max_len == 0) max_len = 1;
 
@@ -1045,10 +1051,10 @@ FlacResult mix_and_encode_flac(
             Biquad lp = Biquad::lowpass(sr, 3500.0);
             lp.process_inplace(work.data(), work.size());
         } else if (s.role == "V2") {
-            // Spec 22 §5.2: Vocal-band mid presence on V2 stem
+            // Spec 22 §5.2 / v6.1: Vocal-band mid presence on V2 stem (LPF lifted to 9 kHz to preserve upper-extension harmonics)
             Biquad hp = Biquad::highpass(sr, 220.0);
             Biquad pk = Biquad::peaking(sr, 1200.0, 1.5, 1.0);
-            Biquad lp = Biquad::lowpass(sr, 5500.0);
+            Biquad lp = Biquad::lowpass(sr, 9000.0);
             hp.process_inplace(work.data(), work.size());
             pk.process_inplace(work.data(), work.size());
             lp.process_inplace(work.data(), work.size());
@@ -1096,7 +1102,7 @@ FlacResult mix_and_encode_flac(
             }
         }
 
-        const size_t n = work.size();
+        const size_t n = std::min(work.size(), max_len);
         if (cfg.channels == 2) {
             float pan_l = 0.5f, pan_r = 0.5f;
             if (s.role == "V0") {
@@ -1187,14 +1193,14 @@ FlacResult mix_and_encode_flac(
         {
             Biquad sub_l = Biquad::lowshelf(sr, 140.0, -4.0);
             Biquad mid_l = Biquad::peaking(sr, 650.0, 5.8, 0.65);
-            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 3.6);
+            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 2.6);
             sub_l.process_inplace(left.data(), max_len);
             mid_l.process_inplace(left.data(), max_len);
             pres_l.process_inplace(left.data(), max_len);
             if (cfg.channels == 2) {
                 Biquad sub_r = Biquad::lowshelf(sr, 140.0, -4.0);
                 Biquad mid_r = Biquad::peaking(sr, 650.0, 5.8, 0.65);
-                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 3.6);
+                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 2.6);
                 sub_r.process_inplace(right.data(), max_len);
                 mid_r.process_inplace(right.data(), max_len);
                 pres_r.process_inplace(right.data(), max_len);
@@ -1252,7 +1258,7 @@ FlacResult mix_and_encode_flac(
     if (cfg.production_fx && max_len > 0) {
         // Spec 22 §3.1: Warm post-loudnorm tape drive + envelope-gated mid-focused room/amp air
         // Fills inter-harmonic CQT bins on active chord frames while dropping to 0.0 during N silence.
-        const float tanh_norm = 1.0f / std::tanh(3.6f);
+        const float tanh_norm = 1.0f / std::tanh(3.0f);
         const double alpha_env_a = 1.0 - std::exp(-1.0 / (0.015 * sr));
         const double alpha_env_r = 1.0 - std::exp(-1.0 / (0.110 * sr));
         std::vector<float> env(max_len, 0.0f);
@@ -1273,18 +1279,18 @@ FlacResult mix_and_encode_flac(
         add_noise_floor_channel(air.data(), max_len, sr, 0.0, false, air_seed);
         Biquad air_hp = Biquad::highpass(sr, 70.0);
         Biquad air_mid = Biquad::peaking(sr, 650.0, 9.8, 0.60);
-        Biquad air_lp = Biquad::lowpass(sr, 2650.0);
+        Biquad air_lp = Biquad::lowpass(sr, 2100.0);
         air_hp.process_inplace(air.data(), max_len);
         air_mid.process_inplace(air.data(), max_len);
         air_lp.process_inplace(air.data(), max_len);
         double air_sq = 0.0;
         for (size_t i = 0; i < max_len; ++i) air_sq += static_cast<double>(air[i]) * air[i];
-        float air_scale = static_cast<float>(0.103 / std::sqrt(air_sq / static_cast<double>(max_len) + 1e-12));
+        float air_scale = static_cast<float>(0.068 / std::sqrt(air_sq / static_cast<double>(max_len) + 1e-12));
         for (size_t i = 0; i < max_len; ++i) {
             float a = air_scale * env[i] * air[i];
-            left[i] = std::tanh(3.6f * left[i]) * tanh_norm + a;
+            left[i] = std::tanh(3.0f * left[i]) * tanh_norm + a;
             if (cfg.channels == 2) {
-                right[i] = std::tanh(3.6f * right[i]) * tanh_norm + a;
+                right[i] = std::tanh(3.0f * right[i]) * tanh_norm + a;
             }
         }
         // Re-normalize to exact loudness_target_lufs (-18 LUFS) after tape drive + room air

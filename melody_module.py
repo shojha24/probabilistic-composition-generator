@@ -1047,22 +1047,6 @@ def enumerate_melody_candidates(
             for midi in _nearest_legal_pitches(blue_pc, profile_obj, previous_midi):
                 raw.append((midi, "passing", None, "blue_passing", blue_weight, None, ()))
 
-    # Spec 22 §5.4: On 20% of pop_rock '5' chords, permit weak/off-beat melodic 3 or b3 in V2
-    allow_power_chord_third = (
-        song.genre == "pop_rock"
-        and getattr(event, "triad", None) == "5"
-        and metric in ("weak", "offbeat")
-        and ((event_index * 37 + song.tonic_pc * 13 + 23) % 100) < 20
-    )
-    if allow_power_chord_third:
-        ev_root_pc = (song.tonic_pc + event.root_interval) % 12
-        max_chord_w = max((item[4] for item in raw), default=1.0)
-        p5_third_weight = max(0.35, 0.65 * max_chord_w)
-        for offset in (3, 4):  # b3, 3
-            third_pc = (ev_root_pc + offset) % 12
-            for midi in _nearest_legal_pitches(third_pc, profile_obj, previous_midi):
-                raw.append((midi, "passing", None, "power_chord_third", p5_third_weight, None, ()))
-
     if previous_midi is not None:
         raw.append((
             previous_midi,
@@ -1095,9 +1079,8 @@ def enumerate_melody_candidates(
                 if triad == "1" and interval != 0:
                     continue
                 if interval in {3, 4}:
-                    if not allow_power_chord_third:
-                        continue
-                elif triad == "5" and interval not in {0, 5, 7, 10}:
+                    continue
+                if triad == "5" and interval not in {0, 5, 7, 10}:
                     continue
         if resolution is not None and triad in ("5", "sus4", "sus2", "1"):
             if ((resolution - event_root_pc) % 12) in {3, 4}:
