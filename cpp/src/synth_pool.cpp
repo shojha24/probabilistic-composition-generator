@@ -161,37 +161,59 @@ std::vector<SongAudioOutput> render_audio_batch_native(
     if (jobs.empty()) return {};
     const FluidApi& api = FluidApi::get();
 
+    struct StemTask {
+        size_t job_idx = 0;
+        size_t stem_idx = 0;
+    };
+
     struct SfGroup {
         std::string sf;
         int sr = 22050;
-        std::vector<size_t> job_indices;
+        std::vector<StemTask> tasks;
         size_t cursor = 0;
         int active_workers = 0;
         int max_workers = 14;
     };
 
-    std::vector<SfGroup> groups;
-    int eff_workers = std::max(1, std::min<int>(num_workers, static_cast<int>(jobs.size())));
+    struct JobRuntime {
+        std::mutex mu;
+        size_t completed_stems = 0;
+        std::unordered_map<std::string, StemBuffer> role_stems;
+    };
 
-    for (size_t idx = 0; idx < jobs.size(); ++idx) {
-        const auto& sf = jobs[idx].soundfont_path;
-        int sr = jobs[idx].mix_config.sample_rate_hz;
-        auto it = std::find_if(groups.begin(), groups.end(), [&](const SfGroup& g) {
-            return g.sf == sf && g.sr == sr;
-        });
-        if (it == groups.end()) {
-            SfGroup g;
-            g.sf = sf;
-            g.sr = sr;
-            g.max_workers = sf_concurrency_cap(sf, eff_workers);
-            g.job_indices.push_back(idx);
-            groups.push_back(std::move(g));
-        } else {
-            it->job_indices.push_back(idx);
+    size_t total_stem_tasks = 0;
+    for (const auto& j : jobs) total_stem_tasks += j.stems.size();
+    int eff_workers = std::max(1, std::min<int>(num_workers, static_cast<int>(std::max<size_t>(1, total_stem_tasks))));
+
+    std::vector<SfGroup> groups;
+    for (size_t jidx = 0; jidx < jobs.size(); ++jidx) {
+        const auto& job = jobs[jidx];
+        int sr = job.mix_config.sample_rate_hz;
+        for (size_t sidx = 0; sidx < job.stems.size(); ++sidx) {
+            const std::string& sf = !job.stems[sidx].soundfont_path.empty()
+                ? job.stems[sidx].soundfont_path
+                : job.soundfont_path;
+            auto it = std::find_if(groups.begin(), groups.end(), [&](const SfGroup& g) {
+                return g.sf == sf && g.sr == sr;
+            });
+            if (it == groups.end()) {
+                SfGroup g;
+                g.sf = sf;
+                g.sr = sr;
+                g.max_workers = sf_concurrency_cap(sf, eff_workers);
+                g.tasks.push_back(StemTask{jidx, sidx});
+                groups.push_back(std::move(g));
+            } else {
+                it->tasks.push_back(StemTask{jidx, sidx});
+            }
         }
     }
 
     std::vector<SongAudioOutput> outputs(jobs.size());
+    for (size_t jidx = 0; jidx < jobs.size(); ++jidx) {
+        outputs[jidx].ordinal = jobs[jidx].ordinal;
+    }
+    std::vector<JobRuntime> runtimes(jobs.size());
     std::mutex sched_mutex;
     std::condition_variable sched_cv;
     std::exception_ptr first_exc = nullptr;
@@ -201,17 +223,15 @@ std::vector<SongAudioOutput> render_audio_batch_native(
         void* settings = nullptr;
         void* synth = nullptr;
         int cur_group = -1;
-        int songs_on_synth = 0;
-        // Recycle fluid_synth_t every 100 songs so FluidSynth's 32-bit internal
-        // sample tick counter (synth->ticks) can never wrap around UINT32_MAX
-        // (~350-400 songs at 22050 Hz x 4 stems), which causes fluid_player to
-        // spin forever and OOM.
-        constexpr int kMaxSongsPerSynth = 100;
+        int stems_on_synth = 0;
+        // Recycle fluid_synth_t every 400 stems (~100 songs) so FluidSynth's 32-bit internal
+        // sample tick counter (synth->ticks) can never wrap around UINT32_MAX.
+        constexpr int kMaxStemsPerSynth = 400;
 
         auto close_synth = [&]() {
             if (synth) { api.delete_synth(synth); synth = nullptr; }
             if (settings) { api.delete_settings(settings); settings = nullptr; }
-            songs_on_synth = 0;
+            stems_on_synth = 0;
         };
 
         // Pre-allocate stem buffers once per worker thread (~200s @ 22050 Hz)
@@ -224,8 +244,7 @@ std::vector<SongAudioOutput> render_audio_batch_native(
         try {
             while (true) {
                 int next_group = -1;
-                size_t job_idx = 0;
-                bool need_wait = false;
+                StemTask task{};
 
                 {
                     std::unique_lock<std::mutex> lock(sched_mutex);
@@ -233,9 +252,9 @@ std::vector<SongAudioOutput> render_audio_batch_native(
                         if (abort_all) break;
 
                         // 1. Prefer current SoundFont if it still has work
-                        if (cur_group >= 0 && groups[cur_group].cursor < groups[cur_group].job_indices.size()) {
+                        if (cur_group >= 0 && groups[cur_group].cursor < groups[cur_group].tasks.size()) {
                             next_group = cur_group;
-                            job_idx = groups[cur_group].job_indices[groups[cur_group].cursor++];
+                            task = groups[cur_group].tasks[groups[cur_group].cursor++];
                             break;
                         }
 
@@ -249,12 +268,12 @@ std::vector<SongAudioOutput> render_audio_batch_native(
                             sched_cv.notify_all();
                         }
 
-                        // 2. Pick group with most remaining jobs where active_workers < max_workers
+                        // 2. Pick group with most remaining stem tasks where active_workers < max_workers
                         bool any_remaining = false;
                         size_t best_rem = 0;
                         int best_g = -1;
                         for (size_t gi = 0; gi < groups.size(); ++gi) {
-                            size_t rem = groups[gi].job_indices.size() - groups[gi].cursor;
+                            size_t rem = groups[gi].tasks.size() - groups[gi].cursor;
                             if (rem > 0) {
                                 any_remaining = true;
                                 if (groups[gi].active_workers < groups[gi].max_workers && rem > best_rem) {
@@ -266,25 +285,23 @@ std::vector<SongAudioOutput> render_audio_batch_native(
 
                         if (!any_remaining) {
                             next_group = -1;
-                            break; // All jobs done!
+                            break; // All stem tasks done!
                         }
                         if (best_g >= 0) {
                             groups[best_g].active_workers++;
                             cur_group = best_g;
                             next_group = best_g;
-                            job_idx = groups[best_g].job_indices[groups[best_g].cursor++];
+                            task = groups[best_g].tasks[groups[best_g].cursor++];
                             break;
                         }
                         // All remaining groups are at RSS cap; wait for a slot
-                        need_wait = true;
                         sched_cv.wait(lock);
-                        (void)need_wait;
                     }
                 }
 
                 if (next_group < 0 || abort_all) break;
 
-                if (synth && songs_on_synth >= kMaxSongsPerSynth) {
+                if (synth && stems_on_synth >= kMaxStemsPerSynth) {
                     close_synth();
                 }
 
@@ -299,63 +316,79 @@ std::vector<SongAudioOutput> render_audio_batch_native(
                     if (api.sfload(synth, g.sf.c_str(), 1) < 0) {
                         throw std::runtime_error("fluid_synth_sfload failed: " + g.sf);
                     }
-                    songs_on_synth = 0;
+                    stems_on_synth = 0;
                 }
-                ++songs_on_synth;
+                ++stems_on_synth;
 
-                const SongAudioJob& job = jobs[job_idx];
-                SongAudioOutput out;
-                out.ordinal = job.ordinal;
-                std::unordered_map<std::string, StemBuffer> role_stems;
+                const SongAudioJob& job = jobs[task.job_idx];
+                const SongStemInput& stem = job.stems[task.stem_idx];
+                auto ts0 = std::chrono::steady_clock::now();
+                synthesize_stem(api, synth, stem, job.mix_config.sample_rate_hz, buf_l, buf_r, buf_mono);
+                auto ts1 = std::chrono::steady_clock::now();
+                double stem_synth_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
 
-                for (const auto& stem : job.stems) {
-                    auto ts0 = std::chrono::steady_clock::now();
-                    synthesize_stem(api, synth, stem, job.mix_config.sample_rate_hz, buf_l, buf_r, buf_mono);
-                    auto ts1 = std::chrono::steady_clock::now();
-                    out.synth_ms += std::chrono::duration<double, std::milli>(ts1 - ts0).count();
+                bool wrote_flac = false;
+                FlacResult stem_flac_res;
+                double stem_flac_ms = 0.0;
+                if (!stem.out_flac_path.empty()) {
+                    auto tf0 = std::chrono::steady_clock::now();
+                    const float* l_ptr = (job.mix_config.channels == 2) ? buf_l.data() : buf_mono.data();
+                    const float* r_ptr = (job.mix_config.channels == 2) ? buf_r.data() : nullptr;
+                    stem_flac_res = encode_flac_from_float(
+                        l_ptr, r_ptr, buf_mono.size(),
+                        stem.out_flac_path,
+                        job.mix_config.sample_rate_hz,
+                        job.mix_config.bit_depth,
+                        job.mix_config.channels
+                    );
+                    auto tf1 = std::chrono::steady_clock::now();
+                    stem_flac_ms = std::chrono::duration<double, std::milli>(tf1 - tf0).count();
+                    wrote_flac = true;
+                }
 
-                    if (!stem.out_flac_path.empty()) {
-                        auto tf0 = std::chrono::steady_clock::now();
-                        const float* l_ptr = (job.mix_config.channels == 2) ? buf_l.data() : buf_mono.data();
-                        const float* r_ptr = (job.mix_config.channels == 2) ? buf_r.data() : nullptr;
-                        out.stem_flacs[stem.track] = encode_flac_from_float(
-                            l_ptr, r_ptr, buf_mono.size(),
-                            stem.out_flac_path,
-                            job.mix_config.sample_rate_hz,
-                            job.mix_config.bit_depth,
-                            job.mix_config.channels
-                        );
-                        auto tf1 = std::chrono::steady_clock::now();
-                        out.stem_flac_ms += std::chrono::duration<double, std::milli>(tf1 - tf0).count();
+                std::vector<StemBuffer> ready_mix_stems;
+                bool should_mix = false;
+                {
+                    auto& rt = runtimes[task.job_idx];
+                    std::lock_guard<std::mutex> jlock(rt.mu);
+                    auto& out = outputs[task.job_idx];
+                    out.synth_ms += stem_synth_ms;
+                    out.stem_flac_ms += stem_flac_ms;
+                    if (wrote_flac) {
+                        out.stem_flacs[stem.track] = std::move(stem_flac_res);
                     }
                     if (job.render_mix) {
                         StemBuffer sb;
                         sb.role = stem.role;
                         sb.mono = buf_mono;
-                        role_stems[stem.role] = std::move(sb);
+                        rt.role_stems[stem.role] = std::move(sb);
                     }
-                }
-
-                if (job.render_mix) {
-                    std::vector<StemBuffer> mix_stems;
-                    mix_stems.reserve(job.selected_roles.size());
-                    for (const auto& r : job.selected_roles) {
-                        auto it = role_stems.find(r);
-                        if (it != role_stems.end()) {
-                            mix_stems.push_back(std::move(it->second));
+                    rt.completed_stems++;
+                    if (rt.completed_stems == job.stems.size() && job.render_mix) {
+                        should_mix = true;
+                        ready_mix_stems.reserve(job.selected_roles.size());
+                        for (const auto& r : job.selected_roles) {
+                            auto it = rt.role_stems.find(r);
+                            if (it != rt.role_stems.end()) {
+                                ready_mix_stems.push_back(std::move(it->second));
+                            }
                         }
-                    }
-                    if (!mix_stems.empty()) {
-                        out.mix_flac = mix_and_encode_flac(
-                            mix_stems, job.out_mix_flac_path, job.mix_config
-                        );
-                        out.mix_dsp_ms = out.mix_flac.dsp_ms;
-                        out.mix_flac_ms = out.mix_flac.flac_ms;
-                        out.has_mix = true;
+                        rt.role_stems.clear();
                     }
                 }
 
-                outputs[job_idx] = std::move(out);
+                if (should_mix && !ready_mix_stems.empty()) {
+                    FlacResult mix_res = mix_and_encode_flac(
+                        ready_mix_stems, job.out_mix_flac_path, job.mix_config
+                    );
+                    auto& rt = runtimes[task.job_idx];
+                    std::lock_guard<std::mutex> jlock(rt.mu);
+                    auto& out = outputs[task.job_idx];
+                    out.mix_dsp_ms = mix_res.dsp_ms;
+                    out.mix_flac_ms = mix_res.flac_ms;
+                    out.mix_flac = std::move(mix_res);
+                    out.has_mix = true;
+                }
             }
         } catch (...) {
             std::lock_guard<std::mutex> lock(sched_mutex);

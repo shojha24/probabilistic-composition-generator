@@ -140,18 +140,19 @@ python3 render.py \
 ### Step 3: Project Conditions & Multi-SoundFont Audio Render with Low-End DSP & Production FX
 /
 - Reuses canonical V0/V1/V2/V9 blocks without symbolic regeneration.
-- **Multi-SoundFont Rotation**: Deterministically rotates across installed SoundFonts per song ordinal.
+- **Multi-SoundFont Per-Stem Rotation (`--per-stem-soundfonts`, default True, Spec 22 §5.1)**: Deterministically samples an independent GM SoundFont per role (`V0`, `V1`, `V2`, `V9`) per song ordinal, recording full per-role SoundFont attributions in `soundfonts_by_role`.
+- **Expressive `V2` Lead & Vocal-Band DSP (Spec 22 §5.2)**: Sustained `V2` vocal/lead notes emit CC1 vibrato and 14-bit pitch-bend attack scoops; `V2` audio stems receive a vocal-formant contour (`220 Hz` HPF, `1200 Hz +1.5 dB` presence bell, `5500 Hz` LPF).
 - **Low-End Mix Engineering & DSP (Spec 18 §2)**:
   - **Split-Band Dry Low-End Reverb Anchor**: Wet convolution path applies a high-pass filter at 150 Hz (`highpass=f=150`) before RIR convolution, keeping sub-150 Hz bass fundamentals completely dry, punchy, and phase-coherent.
   - **Bass Amp Drive & Cabinet Saturation**: FFmpeg filter on `V1` applies soft cubic saturation (`aeval='val(0)-0.05*val(0)^3'`), 120 Hz low-shelf warmth (`lowshelf=f=120:g=2.0`), and 3500 Hz low-pass filter (`lowpass=f=3500`) to remove harsh GM click noise.
   - **Stem Level Rebalancing**: `V0: 0.0 dB`, `V1: 1.0 dB` (down from +3.0 dB), `V2: -1.0 dB`, `V9: -1.5 dB` (up from -6.0 dB for realistic kick-bass masking).
   - **Stereo Spatialization**: `V1` and `V2` anchored dead-center; `V0` and `V9` receive subtle $\pm 20\%$ stereo panning in stereo profiles.
-- **Studio Production FX (`--production-fx`, default True), Room/Tape Noise Floor (`--noise-floor`, default True) & Codec Augmentation (`--codec-aug`, default True, Spec 21)**:
-  - **Mid-Band Body / Presence Glue & Sub-Trim**: `-3.0 dB` low-shelf at `140 Hz`, `+2.5 dB` peaking bell at `600 Hz` (`Q = 0.65`), and `+2.0 dB` high-shelf at `1800 Hz`.
-  - **Calibrated Bus Compression (`compand`)**: `15 ms` attack / `140 ms` release (`-80/-80|-42/-38|-24/-18|-12/-12|0/-7`, `2.0:1–2.4:1` above `-24 dB`) targeting real 1,217 dynamic range (`std ≈ 0.146`) without pumping `N` segments.
-  - **Per-Song Room/Tape Noise Floor (`--noise-floor`)**: Deterministic post-loudnorm, pre-limiter `150 Hz` high-passed pink (60%) or `150–6500 Hz` band-limited tape (40%) ambient floor at `-58` to `-46 dBFS` RMS, paired with 50% silent / 30% sparse / 20% full-break percussion during `N` segments to preserve realistic `N`-frame loudness contrast (`Δ_N ≈ 0.25–0.30`).
+- **Studio Production FX (`--production-fx`, default True), Room/Tape Noise Floor (`--noise-floor`, default True) & Codec Augmentation (`--codec-aug`, default True, Spec 21/22)**:
+  - **Mid-Band Body / Presence Glue & Sub-Trim (Spec 22 §3.1)**: `-3.0 dB` low-shelf at `140 Hz`, `+3.2 dB` peaking bell at `600 Hz` (`Q = 0.65`), and `+2.8 dB` high-shelf at `1800 Hz`, plus subtle `V0` cab presence variation (`±1.5 dB` @ `3 kHz`).
+  - **Bracketed Bus Compression (`compand`, Spec 22 §3.1)**: `12 ms` attack / `130 ms` release (`-80/-80|-48/-46|-24/-17|-12/-12|0/-7.5`) preserving deep `N`-frame silence while gluing active chord frames to `std ≈ 0.146`.
+  - **Per-Song Room/Tape Noise Floor (`--noise-floor`, Spec 22 §3.2)**: Deterministic post-loudnorm, pre-limiter `150 Hz` high-passed pink (60%) or `150–6500 Hz` band-limited tape (40%) ambient floor at `-64` to `-52 dBFS` RMS, paired with 70% silent / 20% sparse (`-28 vel`) / 10% full-break percussion during `N` segments to hit `N_mean ≈ -0.68` and `Δ_N ≈ 0.27`.
   - **Real Lossy Codec Round-Trip (`--codec-aug`)**: 65% lossless FLAC, 15% real FFmpeg `libmp3lame` (`96/128/160 kbps`), 10% real FFmpeg `aac` (`96/128 kbps`), and 10% `vintage_lofi` (`60–7500 Hz`).
-  - **Multi-Amp Power Chord Rotation**: 4 deterministic guitar amp profiles (`clean_crunch` 25%, `classic_rock` 35%, `high_gain_metal` 25%, `acoustic_dry` 15%).
+  - **Multi-Amp Power Chord Rotation (Spec 22 §5.4)**: 4 deterministic guitar amp profiles (`classic_rock` 35%, `high_gain_metal` 35% with `tanh(3.2*x)` drive, `clean_crunch` 20%, `acoustic_dry` 10%).
   - **Analog Tape Saturation (`aeval`)**: Soft polynomial overdrive saturation (`val(0)-0.1*val(0)^3|val(1)-0.1*val(1)^3`) emulating vintage console tape harmonics.
   - **Spectral EQ Tilt Jitter**: Randomized high/low-shelf tilt ($\pm 1.5$ to $3.0\text{ dB}$ around 1.5 kHz) preventing Conformer over-indexing.
   - **True Peak Limiting & Loudness Normalization**: Mastered to $-18\text{ LUFS}$ with $-1.0\text{ dBTP}$ ceiling.
@@ -166,6 +167,10 @@ python3 render.py \
 - **Piano damper pedal**: CC64 sustain pedal events across chord transitions.
 
 ```bash
+# Mandatory Pre-Flight Realism Audit (Spec 22 Pillar 0):
+# Run this 100-song smoke check BEFORE launching any 5,000-song render!
+python3 tools/audit_preflight.py --out-dir ./gen/preflight-v6
+
 SOUNDFONT_DIR="./soundfonts"
 FALLBACK_SOUNDFONT="./soundfonts/MuseScore_General_Full.sf2"
 
@@ -181,11 +186,12 @@ python3 tools/project_condition_corpus.py \
   --soundfont "${FALLBACK_SOUNDFONT}" \
   --gain-jitter-db 3.0 \
   --reverb \
-  --detune-cents 25.0 \
+  --detune-cents 35.0 \
   --production-fx \
   --power-chord-distortion \
   --noise-floor \
-  --codec-aug
+  --codec-aug \
+  --per-stem-soundfonts
 ```
 
 ### Step 4: Extract CQT Features & Pretrain ChordFormer

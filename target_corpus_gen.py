@@ -74,7 +74,7 @@ RARE_TRIAD_TARGETS: Dict[str, Dict[str, int]] = {
         "augmented": 800,
         "diminished": 1_000,
         "1": 3_000,
-        "5": 7_500,
+        "5": 10_500,
         "sus4": 4_500,
     },
 }
@@ -1146,11 +1146,17 @@ class TargetChordGenerator(ChordGenerator):
     ) -> List[dict]:
         """Generate a macro-structured song (A/B/C sections) preserving 2nd-order Markov & exact quotas (Spec 21 §3)."""
         if self.genre == "pop_rock":
-            form = list(self.rng.choice((
-                ("A", "A", "B", "A", "B", "C", "B"),
-                ("A", "B", "A", "B", "C", "B", "B"),
-                ("A", "A", "B", "B", "A", "B"),
-            )))
+            if quota is not None:
+                form = list(self.rng.choice((
+                    ("A", "A", "B", "A", "B", "C", "B"),
+                    ("A", "B", "A", "B", "C", "B", "B"),
+                )))
+            else:
+                form = list(self.rng.choice((
+                    ("A", "A", "B", "A", "B", "C", "B"),
+                    ("A", "B", "A", "B", "C", "B", "B"),
+                    ("A", "A", "B", "B", "A", "B"),
+                )))
         else:
             base_form = self.rng.choice((
                 ("A", "A", "B", "A"),
@@ -1165,33 +1171,147 @@ class TargetChordGenerator(ChordGenerator):
         section_counts = Counter(form)
         unique_order = list(dict.fromkeys(form))
         sec_lengths = {s: base_len for s in unique_order}
+        if self.genre == "pop_rock" and "C" in sec_lengths and sec_lengths["C"] > 8:
+            sec_lengths["C"] = 8
         total_assigned = sum(sec_lengths[s] * section_counts[s] for s in unique_order)
         diff = self.num_chords - total_assigned
         slot_lengths = [sec_lengths[s] for s in form]
         if diff != 0:
-            adj_idx = next(
-                (i for i, s in enumerate(form) if section_counts[s] == 1),
-                n_slots - 1,
-            )
-            slot_lengths[adj_idx] = max(4, slot_lengths[adj_idx] + diff)
-            res = self.num_chords - sum(slot_lengths)
-            step = 1 if res > 0 else -1
-            for i in range(abs(res)):
-                idx = (n_slots - 1 - i) % n_slots
-                if slot_lengths[idx] + step >= 2:
-                    slot_lengths[idx] += step
+            if self.genre == "pop_rock" and "C" in sec_lengths and diff > 0:
+                ab_indices = [i for i, s in enumerate(form) if s in ("A", "B")]
+                for i in range(diff):
+                    slot_lengths[ab_indices[i % len(ab_indices)]] += 1
+            else:
+                adj_idx = next(
+                    (i for i, s in enumerate(form) if section_counts[s] == 1),
+                    n_slots - 1,
+                )
+                slot_lengths[adj_idx] = max(4, slot_lengths[adj_idx] + diff)
+                res = self.num_chords - sum(slot_lengths)
+                step = 1 if res > 0 else -1
+                for i in range(abs(res)):
+                    idx = (n_slots - 1 - i) % n_slots
+                    if slot_lengths[idx] + step >= 2:
+                        slot_lengths[idx] += step
 
         seconds_per_beat = 60.0 / self.bpm
+        l1_counts = self.stage1["level1"]["counts"]
         prototypes: Dict[str, List[dict]] = {}
         proto_states: Dict[str, List[str]] = {}
         min_repeat_count = min(section_counts.values())
+        rare_cell_triads = ("augmented", "diminished", "sus2")
+
         for sec in unique_order:
             sec_len = max(slot_lengths[i] for i, s in enumerate(form) if s == sec)
             # Bridge-first rare-chord placement: allow rare targeting in the least-repeated section (e.g. Bridge C, or B in AABA)
             use_quota = quota if (quota is not None and section_counts[sec] == min_repeat_count) else None
+            use_cell_loop = (
+                self.genre == "pop_rock"
+                and sec in ("A", "B")
+                and use_quota is None
+                and sec_len >= 6
+            )
+
+            if use_cell_loop:
+                # Spec 22 §4.2: Sub-section 4/8-chord Markov-bridged cell looping for pop_rock A/B
+                cell_len = 4 if self.rng.random() < 0.45 else 8
+                cell_len = min(cell_len, sec_len)
+                cell_hist = TargetGenState()
+                cell_events: List[dict] = []
+                cell_states: List[str] = []
+                shared_palette = set(proto_states.get("A", ())) if sec == "B" else set()
+
+                def _is_rare_cell_state(st_name: str) -> bool:
+                    parts = st_name.split("_", 1)
+                    return len(parts) == 2 and parts[1] in rare_cell_triads
+
+                for t in range(cell_len):
+                    if t == 0:
+                        if shared_palette and self.rng.random() < 0.70:
+                            chosen_state = self.rng.choice(sorted(shared_palette))
+                        else:
+                            chosen_state = self._first_state()
+                        if cell_len == 4 and _is_rare_cell_state(chosen_state):
+                            retry = self._first_state()
+                            if not _is_rare_cell_state(retry):
+                                chosen_state = retry
+                    else:
+                        ctx1 = cell_hist.prev_states[-1]
+                        ctx2 = (
+                            f"{cell_hist.prev_states[-2]}|{cell_hist.prev_states[-1]}"
+                            if len(cell_hist.prev_states) >= 2
+                            else None
+                        )
+                        s1_key = (ctx1, ctx2)
+                        dist1 = self._stage1_dist_cache.get(s1_key)
+                        if dist1 is None:
+                            dist1 = stage1_distribution(ctx1, ctx2, self.stage1, self.params)
+                            self._stage1_dist_cache[s1_key] = dist1
+                        if not dist1:
+                            chosen_state = self._first_state()
+                        else:
+                            eff_dist = dist1
+                            if shared_palette:
+                                eff_dist = {
+                                    k: (v * 3.5 if k in shared_palette else v)
+                                    for k, v in dist1.items()
+                                }
+                            chosen_state = weighted_choice(eff_dist, self.rng)
+                            if cell_len == 4 and _is_rare_cell_state(chosen_state):
+                                safe_dist = {
+                                    k: v for k, v in eff_dist.items()
+                                    if not _is_rare_cell_state(k)
+                                }
+                                if safe_dist:
+                                    chosen_state = weighted_choice(safe_dist, self.rng)
+
+                        # Bridge final chord of cell back into cell_states[0] so cell|cell is 100% Markov-attested
+                        if t == cell_len - 1 and cell_states:
+                            target_start = cell_states[0]
+                            if l1_counts.get(chosen_state, {}).get(target_start, 0) <= 0:
+                                bridged = sample_markov_bridge(
+                                    ctx1, ctx2, target_start, self.stage1, self.params, self.rng
+                                )
+                                if bridged is not None:
+                                    if cell_len == 4 and _is_rare_cell_state(bridged) and dist1:
+                                        safe_bridges = {
+                                            k: v for k, v in dist1.items()
+                                            if not _is_rare_cell_state(k)
+                                            and l1_counts.get(k, {}).get(target_start, 0) > 0
+                                        }
+                                        if safe_bridges:
+                                            bridged = weighted_choice(safe_bridges, self.rng)
+                                    chosen_state = bridged
+                                elif l1_counts.get(ctx1, {}).get(target_start, 0) > 0:
+                                    chosen_state = target_start
+
+                    ev, _, _ = self._build_chord_event(
+                        chosen_state,
+                        cell_hist,
+                        None,
+                        seconds_per_beat,
+                        0.0,
+                        targeted_triad=False,
+                        section=section_label_map.get(sec, "verse"),
+                    )
+                    # Prevent rare exotic slash bass intervals from multiplying 12x across tiled cells
+                    if ev.get("bass_interval") in (1, 6, 8, 9, 11):
+                        ev["bass_interval"] = 0
+                        ev["bass"] = ev.get("root")
+                        if isinstance(ev.get("harte"), str) and "/" in ev["harte"]:
+                            ev["harte"] = ev["harte"].split("/", 1)[0]
+                    cell_events.append(ev)
+                    cell_states.append(chosen_state)
+
+                sec_events = [dict(cell_events[i % cell_len]) for i in range(sec_len)]
+                sec_states = [cell_states[i % cell_len] for i in range(sec_len)]
+                prototypes[sec] = sec_events
+                proto_states[sec] = sec_states
+                continue
+
             sec_hist = TargetGenState()
-            sec_events: List[dict] = []
-            sec_states: List[str] = []
+            sec_events = []
+            sec_states = []
             for t in range(sec_len):
                 targeted_triad = False
                 if t == 0:
@@ -1242,7 +1362,6 @@ class TargetChordGenerator(ChordGenerator):
 
         events: List[dict] = []
         current_time = 0.0
-        l1_counts = self.stage1["level1"]["counts"]
         seen_section_occurrences: Counter = Counter()
 
         for slot_idx, sec in enumerate(form):

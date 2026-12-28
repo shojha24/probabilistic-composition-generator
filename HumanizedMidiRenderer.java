@@ -363,7 +363,24 @@ public class HumanizedMidiRenderer {
                         List<MidiEvent> chord = chords.get(chordIdx);
                         long baseDelta = baseDeltas.get(chordIdx);
                         long onsetTick = Math.max(0, chord.get(0).getTick() + baseDelta);
+                        boolean isUnison = !chord.isEmpty();
+                        if (isUnison) {
+                            int pc0 = ((ShortMessage) chord.get(0).getMessage()).getData1() % 12;
+                            for (MidiEvent ce : chord) {
+                                if ((((ShortMessage) ce.getMessage()).getData1() % 12) != pc0) {
+                                    isUnison = false;
+                                    break;
+                                }
+                            }
+                        }
                         try {
+                            // Spec 22 §5.4: Strict bare unisons ('1') — lift CC64 immediately at unison boundary
+                            if (isUnison) {
+                                ShortMessage ccUp = new ShortMessage();
+                                ccUp.setMessage(ShortMessage.CONTROL_CHANGE, ch, 64, 0);
+                                pedalEvents.add(new MidiEvent(ccUp, onsetTick));
+                                continue;
+                            }
                             ShortMessage ccDown = new ShortMessage();
                             ccDown.setMessage(ShortMessage.CONTROL_CHANGE, ch, 64, 127);
                             pedalEvents.add(new MidiEvent(ccDown, onsetTick));
@@ -509,6 +526,63 @@ public class HumanizedMidiRenderer {
                         minNoteDurationTicks
                     );
                 }
+            }
+
+            // Spec 22 §5.2: Expressive V2 (Channel 2) MIDI — CC1 vibrato + 14-bit Pitch Bend attack scoop on sustained vocal/lead notes
+            Integer v2ProgObj = channelProgram.get(2);
+            int v2Prog = v2ProgObj != null ? v2ProgObj : -1;
+            boolean isV2Lead = (v2Prog >= 52 && v2Prog <= 54)
+                || (v2Prog >= 56 && v2Prog <= 71)
+                || (v2Prog >= 80 && v2Prog <= 87);
+            if (isV2Lead) {
+                long halfNoteTicks = 2L * ppq;
+                List<long[]> v2Notes = new ArrayList<>();
+                for (Map.Entry<Integer, List<MidiEvent[]>> entry : notePairs.entrySet()) {
+                    if ((entry.getKey() >> 7) != 2) continue;
+                    for (MidiEvent[] pair : entry.getValue()) {
+                        long onT = pair[0].getTick();
+                        long offT = pair[1].getTick();
+                        if (offT - onT >= halfNoteTicks) {
+                            v2Notes.add(new long[]{onT, offT});
+                        }
+                    }
+                }
+                v2Notes.sort((a, b) -> {
+                    int c = Long.compare(a[0], b[0]);
+                    return c != 0 ? c : Long.compare(a[1], b[1]);
+                });
+                List<MidiEvent> exprEvents = new ArrayList<>();
+                for (long[] span : v2Notes) {
+                    long onT = span[0];
+                    long offT = span[1];
+                    long dur = offT - onT;
+                    try {
+                        int modVal = 35 + ((int) (Math.abs(rng.nextGaussian()) * 15.0)) % 31;
+                        long vibOnT = onT + Math.min(dur / 4, ppq / 2);
+                        ShortMessage modOn = new ShortMessage();
+                        modOn.setMessage(ShortMessage.CONTROL_CHANGE, 2, 1, modVal);
+                        exprEvents.add(new MidiEvent(modOn, vibOnT));
+
+                        ShortMessage modOff = new ShortMessage();
+                        modOff.setMessage(ShortMessage.CONTROL_CHANGE, 2, 1, 0);
+                        exprEvents.add(new MidiEvent(modOff, offT));
+
+                        double scoopCents = 40.0 + (Math.abs(rng.nextGaussian()) * 20.0) % 40.0;
+                        double scoopMs = 40.0 + (Math.abs(rng.nextGaussian()) * 15.0) % 30.0;
+                        long scoopTicks = Math.max(4L, Math.round(scoopMs / msPerTick));
+                        scoopTicks = Math.min(scoopTicks, dur / 4);
+                        int bendOffset = (int) Math.round((scoopCents / 200.0) * 8192.0);
+                        int startBend = Math.max(0, 8192 - bendOffset);
+                        int kSteps = 4;
+                        for (int s = 0; s <= kSteps; s++) {
+                            int val = (s == kSteps) ? 8192 : (startBend + ((8192 - startBend) * s) / kSteps);
+                            ShortMessage pb = new ShortMessage();
+                            pb.setMessage(ShortMessage.PITCH_BEND, 2, val & 0x7F, (val >> 7) & 0x7F);
+                            exprEvents.add(new MidiEvent(pb, onT + (scoopTicks * s) / kSteps));
+                        }
+                    } catch (InvalidMidiDataException ignored) {}
+                }
+                events.addAll(exprEvents);
             }
 
             // ── 7. Re-sort by tick and rebuild track ──────────────────────

@@ -44,6 +44,7 @@ enum class EvKind : uint8_t {
     ControlChange = 3,
     MetaTempo = 4,
     MetaMarker = 5,
+    PitchBend = 6,
 };
 
 struct MidiEv {
@@ -459,9 +460,29 @@ void humanize_events(std::vector<MidiEv>& events, JavaRandom& rng) {
         }
 
         if (is_piano && !chords.empty()) {
+            auto is_unison_chord = [&](const std::vector<size_t>& grp) -> bool {
+                if (grp.empty()) return false;
+                int pc0 = events[grp[0]].data1 % 12;
+                for (size_t idx : grp) {
+                    if ((events[idx].data1 % 12) != pc0) return false;
+                }
+                return true;
+            };
             for (size_t cidx = 0; cidx < chords.size(); ++cidx) {
                 int64_t base_delta = base_deltas[cidx];
                 int64_t onset_tick = std::max<int64_t>(0, events[chords[cidx][0]].tick + base_delta);
+                // Spec 22 §5.4: Strict bare unisons ('1') — lift CC64 immediately at unison boundary
+                if (is_unison_chord(chords[cidx])) {
+                    MidiEv cc_up;
+                    cc_up.tick = onset_tick;
+                    cc_up.kind = EvKind::ControlChange;
+                    cc_up.channel = static_cast<uint8_t>(ch);
+                    cc_up.data1 = 64;
+                    cc_up.data2 = 0;
+                    cc_up.seq_id = next_seq++;
+                    pedal_events.push_back(cc_up);
+                    continue;
+                }
                 MidiEv cc_down;
                 cc_down.tick = onset_tick;
                 cc_down.kind = EvKind::ControlChange;
@@ -588,6 +609,76 @@ void humanize_events(std::vector<MidiEv>& events, JavaRandom& rng) {
         for (auto& p : pairs) enforce_boundary(p.first, p.second);
     }
 
+    // Spec 22 §5.2: Expressive V2 (Channel 2) MIDI — CC1 vibrato + 14-bit Pitch Bend attack scoop on sustained vocal/lead notes
+    {
+        auto v2_it = channel_program.find(2);
+        int v2_prog = (v2_it != channel_program.end()) ? v2_it->second : -1;
+        bool is_v2_lead = (v2_prog >= 52 && v2_prog <= 54)
+            || (v2_prog >= 56 && v2_prog <= 71)
+            || (v2_prog >= 80 && v2_prog <= 87);
+        if (is_v2_lead) {
+            std::vector<MidiEv> expr_events;
+            const int64_t half_note_ticks = 2 * kPPQ;
+            // Collect V2 note pairs sorted chronologically
+            std::vector<std::pair<int64_t, int64_t>> v2_notes;
+            for (const auto& kv : note_pairs) {
+                if ((kv.first >> 7) != 2) continue;
+                for (const auto& p : kv.second) {
+                    int64_t on_t = events[p.first].tick;
+                    int64_t off_t = events[p.second].tick;
+                    if (off_t - on_t >= half_note_ticks) {
+                        v2_notes.emplace_back(on_t, off_t);
+                    }
+                }
+            }
+            std::sort(v2_notes.begin(), v2_notes.end());
+            for (const auto& [on_t, off_t] : v2_notes) {
+                int64_t dur = off_t - on_t;
+                // CC1 Modulation Wheel (35..65) for FluidSynth LFO vibrato
+                uint8_t mod_val = static_cast<uint8_t>(35 + static_cast<int>(std::abs(rng.next_gaussian()) * 15.0) % 31);
+                int64_t vib_on_t = on_t + std::min<int64_t>(dur / 4, kPPQ / 2);
+                MidiEv mod_on;
+                mod_on.tick = vib_on_t;
+                mod_on.kind = EvKind::ControlChange;
+                mod_on.channel = 2;
+                mod_on.data1 = 1;
+                mod_on.data2 = mod_val;
+                mod_on.seq_id = next_seq++;
+                expr_events.push_back(mod_on);
+
+                MidiEv mod_off;
+                mod_off.tick = off_t;
+                mod_off.kind = EvKind::ControlChange;
+                mod_off.channel = 2;
+                mod_off.data1 = 1;
+                mod_off.data2 = 0;
+                mod_off.seq_id = next_seq++;
+                expr_events.push_back(mod_off);
+
+                // Subtle 14-bit Pitch Bend attack scoop (-40..-80 cents over 40..70 ms -> center 8192)
+                double scoop_cents = 40.0 + std::fmod(std::abs(rng.next_gaussian()) * 20.0, 40.0);
+                double scoop_ms = 40.0 + std::fmod(std::abs(rng.next_gaussian()) * 15.0, 30.0);
+                int64_t scoop_ticks = std::max<int64_t>(4, std::llround(scoop_ms / ms_per_tick));
+                scoop_ticks = std::min<int64_t>(scoop_ticks, dur / 4);
+                int bend_offset = static_cast<int>(std::llround((scoop_cents / 200.0) * 8192.0));
+                int start_bend = std::max(0, 8192 - bend_offset);
+                constexpr int kSteps = 4;
+                for (int s = 0; s <= kSteps; ++s) {
+                    int val = (s == kSteps) ? 8192 : (start_bend + ((8192 - start_bend) * s) / kSteps);
+                    MidiEv pb;
+                    pb.tick = on_t + (scoop_ticks * s) / kSteps;
+                    pb.kind = EvKind::PitchBend;
+                    pb.channel = 2;
+                    pb.data1 = static_cast<uint8_t>(val & 0x7F);
+                    pb.data2 = static_cast<uint8_t>((val >> 7) & 0x7F);
+                    pb.seq_id = next_seq++;
+                    expr_events.push_back(pb);
+                }
+            }
+            events.insert(events.end(), expr_events.begin(), expr_events.end());
+        }
+    }
+
     std::sort(events.begin(), events.end(), compare_events);
 }
 
@@ -642,6 +733,11 @@ std::vector<uint8_t> serialize_smf_type1(const std::vector<MidiEv>& events) {
                 break;
             case EvKind::ControlChange:
                 track_bytes.push_back(static_cast<uint8_t>(0xB0 | (ev.channel & 0x0F)));
+                track_bytes.push_back(ev.data1 & 0x7F);
+                track_bytes.push_back(ev.data2 & 0x7F);
+                break;
+            case EvKind::PitchBend:
+                track_bytes.push_back(static_cast<uint8_t>(0xE0 | (ev.channel & 0x0F)));
                 track_bytes.push_back(ev.data1 & 0x7F);
                 track_bytes.push_back(ev.data2 & 0x7F);
                 break;
