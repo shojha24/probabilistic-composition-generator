@@ -303,3 +303,103 @@ def test_spec22_dsp_python_cpp_parity_v2_eq_and_compand(tmp_path):
     cqt_nat = _cqt_mean(y_nat)
     cqt_ff = _cqt_mean(y_ff)
     assert abs(cqt_nat - cqt_ff) < 0.015, f"CQT mean parity drift: native={cqt_nat:.4f}, ffmpeg={cqt_ff:.4f}"
+
+
+def test_v6_1_python_fluidsynth_pitch_only_detune_zero_drift(tmp_path):
+    """Verify v6.1 Python backend applies pitch-only FluidSynth tuning with 0.0s time-stretch."""
+    import shutil
+    from audio_render import (
+        _render_midi_to_wav,
+        _write_fluidsynth_tuning_config,
+        render_audio_bundle,
+    )
+    from sound_design import resolve_soundfonts
+
+    cfg = _write_fluidsynth_tuning_config(15.0, tmp_path)
+    lines = cfg.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "tuning detune 0 0"
+    assert "tune 0 0 60 6015.000000" in lines
+    assert "tune 0 0 127 12715.000000" in lines
+    assert "settuning 0 0 0" in lines
+    assert "settuning 9 0 0" not in lines
+    assert sum(1 for ln in lines if ln.startswith("settuning ")) == 15
+
+    # Negative detune must clamp key 0 to >= 0.0 so FluidSynth accepts the config file
+    cfg_neg = _write_fluidsynth_tuning_config(-15.0, tmp_path)
+    lines_neg = cfg_neg.read_text(encoding="utf-8").splitlines()
+    assert "tune 0 0 0 0.000000" in lines_neg
+    assert "tune 0 0 60 5985.000000" in lines_neg
+
+    fs_bin = shutil.which("fluidsynth")
+    ff_bin = shutil.which("ffmpeg")
+    sfs = resolve_soundfonts(soundfont_dir=Path("soundfonts")) if Path("soundfonts").is_dir() else []
+    if not fs_bin or not ff_bin or not sfs:
+        pytest.skip("fluidsynth, ffmpeg, or ./soundfonts not available")
+
+    # Build a minimal 2-bar MIDI file via pcg_native or HumanizedMidiRenderer
+    score_file = tmp_path / "score.txt"
+    score_file.write_text(
+        "START_SONG_0\n"
+        "T120\n"
+        "V0 I[Piano] C4w+E4w+G4w F4w+A4w+C5w\n"
+        "V1 I[Acoustic_Bass] C2w F2w\n"
+        "END_SONG_0\n",
+        encoding="utf-8",
+    )
+    midi_dir = tmp_path / "midi"
+    midi_dir.mkdir()
+    if pcg_native is not None:
+        records = pcg_native.render_midi_scores(str(score_file), str(midi_dir), 22001, 1)
+        midi_path = Path(next(iter(records.values()))["path"])
+    else:
+        pytest.skip("pcg_native not available to generate test MIDI")
+
+    wav0 = tmp_path / "d0.wav"
+    wav15 = tmp_path / "d15.wav"
+    _render_midi_to_wav(fs_bin, midi_path, wav0, sfs[0], 22050)
+    _render_midi_to_wav(fs_bin, midi_path, wav15, sfs[0], 22050, detune_cents=15.0, temp_dir=tmp_path)
+
+    with wave.open(str(wav0), "rb") as w0, wave.open(str(wav15), "rb") as w15:
+        n0, n15 = w0.getnframes(), w15.getnframes()
+        b0 = np.frombuffer(w0.readframes(n0), dtype=np.int16).astype(np.int32)
+        b15 = np.frombuffer(w15.readframes(n15), dtype=np.int16).astype(np.int32)
+
+    assert n0 == n15, f"Expected 0-frame time-stretch, got d0={n0} vs d15={n15}"
+    assert int(np.max(np.abs(b0 - b15))) > 0, "Expected pitch-shifted waveform difference"
+
+    # End-to-end render_audio_bundle check under PCG_BACKEND=python
+    manifest = {
+        "seed": 42,
+        "selected_roles": ["V0"],
+        "records": [
+            {
+                "ordinal": 0,
+                "active_roles": ["V0"],
+                "selected_roles": ["V0"],
+            }
+        ],
+    }
+    midi_records = {"chords": {"0": {"path": str(midi_path), "sha256": "unused"}}}
+    with backend_override("python"):
+        res0 = render_audio_bundle(
+            manifest,
+            midi_records,
+            tmp_path / "bundle_d0",
+            soundfont=sfs[0],
+            seed=42,
+            detune_cents=0.0,
+        )
+        res15 = render_audio_bundle(
+            manifest,
+            midi_records,
+            tmp_path / "bundle_d15",
+            soundfont=sfs[0],
+            seed=42,
+            detune_cents=15.0,
+        )
+    assert "fluidsynth_tuning" in res15["mixer"]["graph"]
+    assert "asetrate" not in res15["mixer"]["graph"]
+    y0 = _read_flac_mono(Path(res0["records"]["0"]["mix"]["path"]), sr=22050)
+    y15 = _read_flac_mono(Path(res15["records"]["0"]["mix"]["path"]), sr=22050)
+    assert len(y0) == len(y15), f"Bundle mix duration drifted: d0={len(y0)} vs d15={len(y15)}"
+

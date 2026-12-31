@@ -106,25 +106,55 @@ def _file_record(path: Path) -> dict[str, str]:
     }
 
 
+def _write_fluidsynth_tuning_config(detune_cents: float, out_dir: Path) -> Path:
+    """Write a FluidSynth shell command file applying uniform pitch-only micro-tuning.
+
+    Mirrors ``fluid_synth_activate_octave_tuning`` in ``cpp/src/synth_pool.cpp``:
+    shifts all 128 keys by ``detune_cents`` on bank 0 / program 0 and activates it
+    on all MIDI channels except channel 9 (percussion), guaranteeing 0.0s time-stretch
+    and zero chord-label drift.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = out_dir / f"tuning_{detune_cents:+.4f}.cfg"
+    if cfg_path.is_file():
+        return cfg_path
+    lines = ["tuning detune 0 0"]
+    for key in range(128):
+        pitch_cents = max(0.0, key * 100.0 + detune_cents)
+        lines.append(f"tune 0 0 {key} {pitch_cents:.6f}")
+    for ch in range(16):
+        if ch != 9:
+            lines.append(f"settuning {ch} 0 0")
+    cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return cfg_path
+
+
 def _render_midi_to_wav(
     executable: str,
     midi_path: Path,
     wav_path: Path,
     soundfont: Path,
     sample_rate_hz: int,
+    *,
+    detune_cents: float = 0.0,
+    temp_dir: Path | None = None,
 ) -> None:
     wav_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [executable, "-ni"]
+    if abs(detune_cents) > 0.001:
+        cfg_dir = temp_dir if temp_dir is not None else wav_path.parent
+        cfg_path = _write_fluidsynth_tuning_config(detune_cents, cfg_dir)
+        cmd.extend(["-f", str(cfg_path)])
+    cmd.extend([
+        "-F",
+        str(wav_path),
+        "-r",
+        str(sample_rate_hz),
+        str(soundfont),
+        str(midi_path),
+    ])
     subprocess.run(
-        [
-            executable,
-            "-ni",
-            "-F",
-            str(wav_path),
-            "-r",
-            str(sample_rate_hz),
-            str(soundfont),
-            str(midi_path),
-        ],
+        cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         check=True,
@@ -384,10 +414,24 @@ def _mix_flac(
     if len(wav_paths) == 1:
         mix_label = labels[0]
     else:
+        # v6.1: Match cpp/src/audio_dsp.cpp — never let a trailing V9 cymbal ring pad
+        # the mix past V0 (chords) duration when chords is present.
+        chords_idx = next(
+            (i for i, (track, _) in enumerate(wav_paths) if TRACK_TO_ROLE.get(track) == "V0"),
+            None,
+        )
+        if chords_idx is not None:
+            ordered_labels = [labels[chords_idx]] + [
+                lbl for i, lbl in enumerate(labels) if i != chords_idx
+            ]
+            amix_duration = "first"
+        else:
+            ordered_labels = labels
+            amix_duration = "longest"
         filters.append(
-            "".join(labels)
+            "".join(ordered_labels)
             + (
-                f"amix=inputs={len(wav_paths)}:duration=longest:"
+                f"amix=inputs={len(wav_paths)}:duration={amix_duration}:"
                 "dropout_transition=0:normalize=0[summed]"
             )
         )
@@ -406,7 +450,7 @@ def _mix_flac(
             f"{current_label}asplit[dry_sig][to_rev];"
             f"[to_rev]highpass=f=150[hp_rev];"
             f"[hp_rev][{rir_index}:a]afir=dry=0:wet=1[wet_sig];"
-            f"[dry_sig][wet_sig]amix=inputs=2:weights=0.82 0.18[reverbed]"
+            f"[dry_sig][wet_sig]amix=inputs=2:weights=0.82 0.18:duration=first[reverbed]"
         )
         current_label = "[reverbed]"
 
@@ -693,6 +737,8 @@ def _render_song_audio(
     stem_wavs: dict[str, Path] = {}
     stem_records: dict[str, dict[str, str]] = {}
     eff_sf_by_role: dict[str, Path] = {}
+    # Per-song detune cents (v6.1: applied pitch-only inside FluidSynth, zero time-stretch)
+    song_detune = sample_detune_for_ordinal(seed, ordinal, detune_cents) if detune_cents > 0.0 else 0.0
     try:
         for track, track_records in sorted(role_records.items()):
             midi_path = _midi_record(track_records, ordinal, track)
@@ -700,13 +746,24 @@ def _render_song_audio(
             role = TRACK_TO_ROLE[track]
             role_sf = soundfonts_by_role.get(role, soundfont_path) if soundfonts_by_role else soundfont_path
             eff_sf_by_role[role] = role_sf
-            _render_midi_to_wav(
-                fluidsynth,
-                midi_path,
-                wav_path,
-                role_sf,
-                effective_profile["sample_rate_hz"],
-            )
+            if abs(song_detune) > 0.001 and role != "V9":
+                _render_midi_to_wav(
+                    fluidsynth,
+                    midi_path,
+                    wav_path,
+                    role_sf,
+                    effective_profile["sample_rate_hz"],
+                    detune_cents=song_detune,
+                    temp_dir=temporary_dir,
+                )
+            else:
+                _render_midi_to_wav(
+                    fluidsynth,
+                    midi_path,
+                    wav_path,
+                    role_sf,
+                    effective_profile["sample_rate_hz"],
+                )
             stem_wavs[track] = wav_path
             stem_path = song_dir / f"{track}.flac"
             _encode_flac(ffmpeg, wav_path, stem_path, effective_profile)
@@ -722,8 +779,6 @@ def _render_song_audio(
                 song_gains[role] = float(song_gains[role]) + delta
         song_profile["role_gains_db"] = song_gains
 
-        # Per-song detune cents
-        song_detune = sample_detune_for_ordinal(seed, ordinal, detune_cents) if detune_cents > 0.0 else 0.0
         song_eq_tilt = sample_eq_tilt_for_ordinal(seed, ordinal) if production_fx else 0.0
         song_v0_cab = sample_v0_cab_presence_for_ordinal(seed, ordinal) if production_fx else 0.0
         if noise_floor:
@@ -758,13 +813,24 @@ def _render_song_audio(
                     raise ValueError("audio rendering requires mixed MIDI records")
                 mixed_path = _midi_record(mixed_records, ordinal, "mixed")
                 mixed_wav = temporary_dir / "mixed.wav"
-                _render_midi_to_wav(
-                    fluidsynth,
-                    mixed_path,
-                    mixed_wav,
-                    soundfont_path,
-                    effective_profile["sample_rate_hz"],
-                )
+                if abs(song_detune) > 0.001:
+                    _render_midi_to_wav(
+                        fluidsynth,
+                        mixed_path,
+                        mixed_wav,
+                        soundfont_path,
+                        effective_profile["sample_rate_hz"],
+                        detune_cents=song_detune,
+                        temp_dir=temporary_dir,
+                    )
+                else:
+                    _render_midi_to_wav(
+                        fluidsynth,
+                        mixed_path,
+                        mixed_wav,
+                        soundfont_path,
+                        effective_profile["sample_rate_hz"],
+                    )
                 eff_sf_by_role["V0"] = soundfont_path
                 mix_inputs = [("chords", mixed_wav)]
 
@@ -772,8 +838,7 @@ def _render_song_audio(
             mix_kwargs: dict[str, Any] = {}
             if reverb is not None:
                 mix_kwargs["reverb"] = reverb
-            if abs(song_detune) > 0.001:
-                mix_kwargs["detune_cents"] = song_detune
+            # v6.1: song_detune is already applied pitch-only in FluidSynth (zero time-stretch)
             if production_fx:
                 mix_kwargs["production_fx"] = True
                 mix_kwargs["eq_tilt_db"] = song_eq_tilt
@@ -787,7 +852,7 @@ def _render_song_audio(
                 mix_kwargs["noise_floor_db"] = song_nf_db
                 mix_kwargs["noise_floor_type"] = song_nf_type
                 mix_kwargs["noise_seed"] = song_nf_seed
-            if temporary_dir is not None and (reverb is not None or abs(song_detune) > 0.001 or production_fx or power_chord_distortion or noise_floor):
+            if temporary_dir is not None and (reverb is not None or production_fx or power_chord_distortion or noise_floor):
                 mix_kwargs["temp_dir"] = temporary_dir
             _mix_flac(ffmpeg, mix_inputs, mix_path, song_profile, **mix_kwargs)
             mix_record = _file_record(mix_path)
@@ -1129,7 +1194,7 @@ def render_audio_bundle(
     if reverb and reverb.lower() not in ("none", "off", "false"):
         mixer_graph += " -> afir"
     if abs(detune_cents) > 0.001:
-        mixer_graph += " -> asetrate/aresample"
+        mixer_graph += " -> fluidsynth_tuning"
     if production_fx:
         mixer_graph += " -> eq_tilt -> tape_sat -> compand"
     if power_chord_distortion:
@@ -1532,8 +1597,10 @@ def mix_audio_bundle_from_stems(
     mixer_graph = "role_gain -> amix"
     if reverb and reverb.lower() not in ("none", "off", "false"):
         mixer_graph += " -> afir"
-    if abs(detune_cents) > 0.001:
+    if not stems_detuned and abs(detune_cents) > 0.001:
         mixer_graph += " -> asetrate/aresample"
+    elif stems_detuned and abs(detune_cents) > 0.001:
+        mixer_graph += " -> fluidsynth_tuning"
     if production_fx:
         mixer_graph += " -> eq_tilt -> tape_sat -> compand"
     if power_chord_distortion:

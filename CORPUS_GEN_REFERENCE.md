@@ -195,24 +195,47 @@ python3 tools/project_condition_corpus.py \
   --no-per-stem-soundfonts
 ```
 
-### Step 4: Extract CQT Features & Pretrain ChordFormer
+### Step 4: Build Synthetic Storage, Pretrain & Zero-Shot Evaluate ChordFormer
 
 In `ChordFormer-Artificial-Dataset-Benchmarking`:
 
 ```bash
-# Convert sliced labels to Harte format
-python convert_synth_labels.py --input_dir ../probabilistic-composition-generator/gen/acr-target-5k
+# Clear stale synthetic caches (required whenever synthetic audio changes)
+rm -rf cache_data/CQTV2/synth_naturalistic \
+       cache_data/FrameCount/source=cqt/synth_naturalistic \
+       data/synth_naturalistic_lab
 
-# Extract CQT spectrograms and labels
-python extract_synth_cqt.py
-python extract_synth_xchord.py
+# Convert synthetic JSON annotations to Harte .lab files (4,250 Pop/Rock + 750 Jazz)
+python convert_synth_labels.py --total_songs 5000 --pop_count 4250
 
-# Pretrain Stage 1 (7-8 epochs, ~11,000 steps at batch_size=36)
-# LR schedule: 1e-3 (4 epochs) -> 1e-4 (2 epochs) -> 1e-5 (1-2 epochs)
-python pretrain_synthetic.py --total_songs 5000 --epochs 8
+# Extract CQTs and build synthetic HDF5 storage
+python create_synth_storage.py --overwrite --num_songs 5000 --num_workers 16
 
-# Fine-Tune Stage 2 with Fast CRF and Replay Floor
-python finetune_real_fold.py 0 --replay_floor 0.15 --no_logit_adj
+# Stage 1: Synthetic pretraining (7 epochs, ~10,500 steps at batch_size=36)
+# LR schedule: 1e-3 (4 epochs) -> 1e-4 (2 epochs) -> 1e-5 (1 epoch)
+python pretrain_synthetic.py \
+  --batch_size 36 \
+  --num_workers 8 \
+  --total_songs 5000 \
+  --save_name chordformer_head16_synth_pretrain_v6 \
+  --no_load_checkpoint
+
+# Stage 1.5: Zero-shot 6-head CRF evaluation & confusion matrices (1,217 real songs)
+mkdir -p evals cf_mats
+python eval_heads.py \
+  --model_pattern "chordformer_head16_synth_pretrain_v6.best" \
+  --crf_penalty 2.0 \
+  --tau 0.0 \
+  --save_path evals/eval_heads_zeroshot_v6_report.txt \
+  --cm_dir cf_mats/confusion_matrices_zeroshot_v6
+
+# Stage 1.5: Zero-shot HMM decoding & MIREX / WCSR evaluation
+python val_chordformer_head16.py "chordformer_head16_synth_pretrain_v6.best" full --n_jobs 12
+python test_for_all_mirex.py "output/output_chordformer_head16_synth_pretrain_v6.best_hmm_full/jam/"
+mv eval_results.txt evals/eval_mirex_zeroshot_v6_results.txt
+mv eval_detailed_breakdown.txt evals/eval_mirex_zeroshot_v6_breakdown.txt
+mv confusion_matrix.png cf_mats/confusion_matrix_zeroshot_v6.png
+mv confusion_matrix.pdf cf_mats/confusion_matrix_zeroshot_v6.pdf
 ```
 
 ---
