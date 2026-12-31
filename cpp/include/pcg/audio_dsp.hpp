@@ -23,6 +23,7 @@ struct MixConfig {
     double detune_cents = 0.0;
     bool production_fx = false;
     double eq_tilt_db = 0.0;
+    double v0_cab_presence_db = 0.0; // +/-1.5 dB @ 3 kHz on V0 (Spec 22 §5.3)
     bool power_chord_distortion = false;
     std::string amp_profile;        // "", "clean_crunch", "classic_rock", "high_gain_metal", "acoustic_dry"
     std::string codec_profile;      // "", "clean", "vintage_lofi"

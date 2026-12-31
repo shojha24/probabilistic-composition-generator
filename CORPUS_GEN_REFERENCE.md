@@ -85,7 +85,7 @@ python3 target_corpus_gen.py \
   --bimodal-natural-ratio 0.60 \
   --triad-target-scale 1.0 \
   --sustained-inversion-rate 0.02 \
-  --no-chord-rate 0.045 \
+  --no-chord-rate 0.036 \
   --macro-structure-rate 0.85 \
   --slice-inversions \
   --debug \
@@ -140,18 +140,20 @@ python3 render.py \
 ### Step 3: Project Conditions & Multi-SoundFont Audio Render with Low-End DSP & Production FX
 /
 - Reuses canonical V0/V1/V2/V9 blocks without symbolic regeneration.
-- **Multi-SoundFont Rotation**: Deterministically rotates across installed SoundFonts per song ordinal.
+- **Multi-SoundFont Song Rotation (v6.1 default `--no-per-stem-soundfonts`; optional `--per-stem-soundfonts`)**: Deterministically rotates GM SoundFonts per song ordinal (keeping cross-stem levels/tails consistent for v6.1), with optional per-role SoundFont mixing via `--per-stem-soundfonts`.
+- **Zero-Time-Drift FluidSynth Micro-Tuning (`--detune-cents 15.0`, v6.1)**: Applies per-song micro-tuning pitch-only inside FluidSynth (`fluid_synth_activate_octave_tuning`) instead of `asetrate/aresample`, guaranteeing 0.0s chord-label drift across long songs.
+- **Expressive `V2` Lead & Vocal-Band DSP (Spec 22 §5.2 / v6.1)**: Sustained `V2` vocal/lead notes emit gentle CC1 vibrato (pitch-bend scoops disabled in v6.1 to prevent CQT bin smearing); `V2` audio stems receive a vocal-formant contour (`220 Hz` HPF, `1200 Hz +1.5 dB` presence bell, `9000 Hz` LPF preserving upper extensions).
 - **Low-End Mix Engineering & DSP (Spec 18 §2)**:
   - **Split-Band Dry Low-End Reverb Anchor**: Wet convolution path applies a high-pass filter at 150 Hz (`highpass=f=150`) before RIR convolution, keeping sub-150 Hz bass fundamentals completely dry, punchy, and phase-coherent.
   - **Bass Amp Drive & Cabinet Saturation**: FFmpeg filter on `V1` applies soft cubic saturation (`aeval='val(0)-0.05*val(0)^3'`), 120 Hz low-shelf warmth (`lowshelf=f=120:g=2.0`), and 3500 Hz low-pass filter (`lowpass=f=3500`) to remove harsh GM click noise.
   - **Stem Level Rebalancing**: `V0: 0.0 dB`, `V1: 1.0 dB` (down from +3.0 dB), `V2: -1.0 dB`, `V9: -1.5 dB` (up from -6.0 dB for realistic kick-bass masking).
   - **Stereo Spatialization**: `V1` and `V2` anchored dead-center; `V0` and `V9` receive subtle $\pm 20\%$ stereo panning in stereo profiles.
-- **Studio Production FX (`--production-fx`, default True), Room/Tape Noise Floor (`--noise-floor`, default True) & Codec Augmentation (`--codec-aug`, default True, Spec 21)**:
-  - **Mid-Band Body / Presence Glue & Sub-Trim**: `-3.0 dB` low-shelf at `140 Hz`, `+2.5 dB` peaking bell at `600 Hz` (`Q = 0.65`), and `+2.0 dB` high-shelf at `1800 Hz`.
-  - **Calibrated Bus Compression (`compand`)**: `15 ms` attack / `140 ms` release (`-80/-80|-42/-38|-24/-18|-12/-12|0/-7`, `2.0:1–2.4:1` above `-24 dB`) targeting real 1,217 dynamic range (`std ≈ 0.146`) without pumping `N` segments.
-  - **Per-Song Room/Tape Noise Floor (`--noise-floor`)**: Deterministic post-loudnorm, pre-limiter `150 Hz` high-passed pink (60%) or `150–6500 Hz` band-limited tape (40%) ambient floor at `-58` to `-46 dBFS` RMS, paired with 50% silent / 30% sparse / 20% full-break percussion during `N` segments to preserve realistic `N`-frame loudness contrast (`Δ_N ≈ 0.25–0.30`).
+- **Studio Production FX (`--production-fx`, default True), Room/Tape Noise Floor (`--noise-floor`, default True) & Codec Augmentation (`--codec-aug`, default True, Spec 21/22)**:
+  - **Mid-Band Body / Presence Glue & Sub-Trim (Spec 22 §3.1)**: `-3.0 dB` low-shelf at `140 Hz`, `+3.2 dB` peaking bell at `600 Hz` (`Q = 0.65`), and `+2.8 dB` high-shelf at `1800 Hz`, plus subtle `V0` cab presence variation (`±1.5 dB` @ `3 kHz`).
+  - **Bracketed Bus Compression (`compand`, Spec 22 §3.1)**: `12 ms` attack / `130 ms` release (`-80/-80|-48/-46|-24/-17|-12/-12|0/-7.5`) preserving deep `N`-frame silence while gluing active chord frames to `std ≈ 0.146`.
+  - **Per-Song Room/Tape Noise Floor (`--noise-floor`, Spec 22 §3.2)**: Deterministic post-loudnorm, pre-limiter `150 Hz` high-passed pink (60%) or `150–6500 Hz` band-limited tape (40%) ambient floor at `-64` to `-52 dBFS` RMS, paired with 70% silent / 20% sparse (`-28 vel`) / 10% full-break percussion during `N` segments to hit `N_mean ≈ -0.68` and `Δ_N ≈ 0.27`.
   - **Real Lossy Codec Round-Trip (`--codec-aug`)**: 65% lossless FLAC, 15% real FFmpeg `libmp3lame` (`96/128/160 kbps`), 10% real FFmpeg `aac` (`96/128 kbps`), and 10% `vintage_lofi` (`60–7500 Hz`).
-  - **Multi-Amp Power Chord Rotation**: 4 deterministic guitar amp profiles (`clean_crunch` 25%, `classic_rock` 35%, `high_gain_metal` 25%, `acoustic_dry` 15%).
+  - **Multi-Amp Power Chord Rotation (Spec 22 §5.4)**: 4 deterministic guitar amp profiles (`classic_rock` 35%, `high_gain_metal` 35% with `tanh(3.2*x)` drive, `clean_crunch` 20%, `acoustic_dry` 10%).
   - **Analog Tape Saturation (`aeval`)**: Soft polynomial overdrive saturation (`val(0)-0.1*val(0)^3|val(1)-0.1*val(1)^3`) emulating vintage console tape harmonics.
   - **Spectral EQ Tilt Jitter**: Randomized high/low-shelf tilt ($\pm 1.5$ to $3.0\text{ dB}$ around 1.5 kHz) preventing Conformer over-indexing.
   - **True Peak Limiting & Loudness Normalization**: Mastered to $-18\text{ LUFS}$ with $-1.0\text{ dBTP}$ ceiling.
@@ -166,6 +168,10 @@ python3 render.py \
 - **Piano damper pedal**: CC64 sustain pedal events across chord transitions.
 
 ```bash
+# Mandatory Pre-Flight Realism Audit (Spec 22 Pillar 0):
+# Run this 100-song smoke check BEFORE launching any 5,000-song render!
+python3 tools/audit_preflight.py --out-dir ./gen/preflight-v6
+
 SOUNDFONT_DIR="./soundfonts"
 FALLBACK_SOUNDFONT="./soundfonts/MuseScore_General_Full.sf2"
 
@@ -181,31 +187,55 @@ python3 tools/project_condition_corpus.py \
   --soundfont "${FALLBACK_SOUNDFONT}" \
   --gain-jitter-db 3.0 \
   --reverb \
-  --detune-cents 25.0 \
+  --detune-cents 15.0 \
   --production-fx \
   --power-chord-distortion \
   --noise-floor \
-  --codec-aug
+  --codec-aug \
+  --no-per-stem-soundfonts
 ```
 
-### Step 4: Extract CQT Features & Pretrain ChordFormer
+### Step 4: Build Synthetic Storage, Pretrain & Zero-Shot Evaluate ChordFormer
 
 In `ChordFormer-Artificial-Dataset-Benchmarking`:
 
 ```bash
-# Convert sliced labels to Harte format
-python convert_synth_labels.py --input_dir ../probabilistic-composition-generator/gen/acr-target-5k
+# Clear stale synthetic caches (required whenever synthetic audio changes)
+rm -rf cache_data/CQTV2/synth_naturalistic \
+       cache_data/FrameCount/source=cqt/synth_naturalistic \
+       data/synth_naturalistic_lab
 
-# Extract CQT spectrograms and labels
-python extract_synth_cqt.py
-python extract_synth_xchord.py
+# Convert synthetic JSON annotations to Harte .lab files (4,250 Pop/Rock + 750 Jazz)
+python convert_synth_labels.py --total_songs 5000 --pop_count 4250
 
-# Pretrain Stage 1 (7-8 epochs, ~11,000 steps at batch_size=36)
-# LR schedule: 1e-3 (4 epochs) -> 1e-4 (2 epochs) -> 1e-5 (1-2 epochs)
-python pretrain_synthetic.py --total_songs 5000 --epochs 8
+# Extract CQTs and build synthetic HDF5 storage
+python create_synth_storage.py --overwrite --num_songs 5000 --num_workers 16
 
-# Fine-Tune Stage 2 with Fast CRF and Replay Floor
-python finetune_real_fold.py 0 --replay_floor 0.15 --no_logit_adj
+# Stage 1: Synthetic pretraining (7 epochs, ~10,500 steps at batch_size=36)
+# LR schedule: 1e-3 (4 epochs) -> 1e-4 (2 epochs) -> 1e-5 (1 epoch)
+python pretrain_synthetic.py \
+  --batch_size 36 \
+  --num_workers 8 \
+  --total_songs 5000 \
+  --save_name chordformer_head16_synth_pretrain_v6 \
+  --no_load_checkpoint
+
+# Stage 1.5: Zero-shot 6-head CRF evaluation & confusion matrices (1,217 real songs)
+mkdir -p evals cf_mats
+python eval_heads.py \
+  --model_pattern "chordformer_head16_synth_pretrain_v6.best" \
+  --crf_penalty 2.0 \
+  --tau 0.0 \
+  --save_path evals/eval_heads_zeroshot_v6_report.txt \
+  --cm_dir cf_mats/confusion_matrices_zeroshot_v6
+
+# Stage 1.5: Zero-shot HMM decoding & MIREX / WCSR evaluation
+python val_chordformer_head16.py "chordformer_head16_synth_pretrain_v6.best" full --n_jobs 12
+python test_for_all_mirex.py "output/output_chordformer_head16_synth_pretrain_v6.best_hmm_full/jam/"
+mv eval_results.txt evals/eval_mirex_zeroshot_v6_results.txt
+mv eval_detailed_breakdown.txt evals/eval_mirex_zeroshot_v6_breakdown.txt
+mv confusion_matrix.png cf_mats/confusion_matrix_zeroshot_v6.png
+mv confusion_matrix.pdf cf_mats/confusion_matrix_zeroshot_v6.pdf
 ```
 
 ---

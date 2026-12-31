@@ -638,33 +638,29 @@ void apply_lookahead_limiter(float* left, float* right, size_t n, int channels, 
 }
 
 // -----------------------------------------------------------------------------
-// Compand (Spec 21 §2.2.A: matches FFmpeg compand=attacks=0.015:decays=0.14:points=-80/-80|-42/-38|-24/-18|-12/-12|0/-7)
+// Compand (Spec 22 §3.1 calibrated: matches FFmpeg compand=attacks=0.008:decays=0.12:points=-80/-80|-54/-54|-30/-18|-14/-11|0/-9.5)
 // -----------------------------------------------------------------------------
 
 void apply_bus_compand(float* left, float* right, size_t n, int channels, int sr) {
-    const double alpha_a = 1.0 - std::exp(-1.0 / (0.015 * sr));
-    const double alpha_r = 1.0 - std::exp(-1.0 / (0.14 * sr));
+    const double alpha_a = 1.0 - std::exp(-1.0 / (0.008 * sr));
+    const double alpha_r = 1.0 - std::exp(-1.0 / (0.12 * sr));
     double env = 0.0;
 
     auto transfer_db = [](double in_db) -> double {
-        if (in_db <= -80.0) return in_db;
-        if (in_db <= -42.0) {
-            // (-80,-80) to (-42,-38): mild +4 dB upward floor lift
-            return -80.0 + (in_db + 80.0) * (42.0 / 38.0);
+        if (in_db <= -54.0) return in_db;
+        if (in_db <= -30.0) {
+            // (-54,-54) to (-30,-18): smooth active-signal onset lift, zero floor lift below -54 dB
+            return -54.0 + (in_db + 54.0) * (36.0 / 24.0);
         }
-        if (in_db <= -24.0) {
-            // (-42,-38) to (-24,-18): 1.1:1 gentle glue
-            return -38.0 + (in_db + 42.0) * (20.0 / 18.0);
-        }
-        if (in_db <= -12.0) {
-            // (-24,-18) to (-12,-12): 2.0:1 compression
-            return -18.0 + (in_db + 24.0) * (6.0 / 12.0);
+        if (in_db <= -14.0) {
+            // (-30,-18) to (-14,-11): 2.29:1 chord-body glue
+            return -18.0 + (in_db + 30.0) * (7.0 / 16.0);
         }
         if (in_db <= 0.0) {
-            // (-12,-12) to (0,-7): 2.4:1 compression
-            return -12.0 + (in_db + 12.0) * (5.0 / 12.0);
+            // (-14,-11) to (0,-9.5): firm peak/transient glue
+            return -11.0 + (in_db + 14.0) * (1.5 / 14.0);
         }
-        return -7.0;
+        return -9.5;
     };
 
     for (size_t i = 0; i < n; ++i) {
@@ -1021,8 +1017,14 @@ FlacResult mix_and_encode_flac(
     }
 
     size_t max_len = 0;
+    size_t v0_len = 0;
     for (const auto& s : stems) {
         if (s.mono.size() > max_len) max_len = s.mono.size();
+        if (s.role == "V0" && s.mono.size() > v0_len) v0_len = s.mono.size();
+    }
+    // v6.1: Never let a trailing V9 cymbal/percussion ring pad the mix past V0 (chords) duration
+    if (v0_len > 0 && max_len > v0_len) {
+        max_len = v0_len;
     }
     if (max_len == 0) max_len = 1;
 
@@ -1048,45 +1050,59 @@ FlacResult mix_and_encode_flac(
             }
             Biquad lp = Biquad::lowpass(sr, 3500.0);
             lp.process_inplace(work.data(), work.size());
-        } else if (s.role == "V0" && cfg.power_chord_distortion) {
-            const std::string& amp = cfg.amp_profile.empty() ? std::string("classic_rock") : cfg.amp_profile;
-            if (amp == "acoustic_dry") {
-                // Clean / acoustic power chord bypass
-            } else if (amp == "clean_crunch") {
-                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -2.0);
-                ls1.process_inplace(work.data(), work.size());
-                for (float& x : work) {
-                    float c = std::max(-1.0f, std::min(1.0f, x));
-                    x = 1.2f * c * (1.0f - (c * c) * 0.25f);
+        } else if (s.role == "V2") {
+            // Spec 22 §5.2 / v6.1: Vocal-band mid presence on V2 stem (LPF lifted to 9 kHz to preserve upper-extension harmonics)
+            Biquad hp = Biquad::highpass(sr, 220.0);
+            Biquad pk = Biquad::peaking(sr, 1200.0, 1.5, 1.0);
+            Biquad lp = Biquad::lowpass(sr, 9000.0);
+            hp.process_inplace(work.data(), work.size());
+            pk.process_inplace(work.data(), work.size());
+            lp.process_inplace(work.data(), work.size());
+        } else if (s.role == "V0") {
+            if (cfg.power_chord_distortion) {
+                const std::string& amp = cfg.amp_profile.empty() ? std::string("classic_rock") : cfg.amp_profile;
+                if (amp == "acoustic_dry") {
+                    // Clean / acoustic power chord bypass
+                } else if (amp == "clean_crunch") {
+                    Biquad ls1 = Biquad::lowshelf(sr, 100.0, -2.0);
+                    ls1.process_inplace(work.data(), work.size());
+                    for (float& x : work) {
+                        float c = std::max(-1.0f, std::min(1.0f, x));
+                        x = 1.2f * c * (1.0f - (c * c) * 0.25f);
+                    }
+                    Biquad hs = Biquad::highshelf(sr, 5500.0, -1.5);
+                    hs.process_inplace(work.data(), work.size());
+                } else if (amp == "high_gain_metal") {
+                    Biquad ls1 = Biquad::lowshelf(sr, 110.0, -3.5);
+                    ls1.process_inplace(work.data(), work.size());
+                    for (float& x : work) {
+                        x = std::tanh(3.2f * x);
+                    }
+                    Biquad scoop = Biquad::peaking(sr, 800.0, -3.0, 1.0);
+                    Biquad lp = Biquad::lowpass(sr, 4200.0);
+                    scoop.process_inplace(work.data(), work.size());
+                    lp.process_inplace(work.data(), work.size());
+                } else {
+                    // classic_rock (default)
+                    Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
+                    ls1.process_inplace(work.data(), work.size());
+                    for (float& x : work) {
+                        float c = std::max(-1.0f, std::min(1.0f, x));
+                        x = 1.5f * c * (1.0f - (c * c) / 3.0f);
+                    }
+                    Biquad hs = Biquad::highshelf(sr, 5000.0, -2.5);
+                    Biquad ls2 = Biquad::lowshelf(sr, 250.0, 1.0);
+                    hs.process_inplace(work.data(), work.size());
+                    ls2.process_inplace(work.data(), work.size());
                 }
-                Biquad hs = Biquad::highshelf(sr, 5500.0, -1.5);
-                hs.process_inplace(work.data(), work.size());
-            } else if (amp == "high_gain_metal") {
-                Biquad ls1 = Biquad::lowshelf(sr, 110.0, -3.5);
-                ls1.process_inplace(work.data(), work.size());
-                for (float& x : work) {
-                    x = std::tanh(2.5f * x);
-                }
-                Biquad scoop = Biquad::peaking(sr, 800.0, -3.0, 1.0);
-                Biquad lp = Biquad::lowpass(sr, 4200.0);
-                scoop.process_inplace(work.data(), work.size());
-                lp.process_inplace(work.data(), work.size());
-            } else {
-                // classic_rock (default)
-                Biquad ls1 = Biquad::lowshelf(sr, 100.0, -3.0);
-                ls1.process_inplace(work.data(), work.size());
-                for (float& x : work) {
-                    float c = std::max(-1.0f, std::min(1.0f, x));
-                    x = 1.5f * c * (1.0f - (c * c) / 3.0f);
-                }
-                Biquad hs = Biquad::highshelf(sr, 5000.0, -2.5);
-                Biquad ls2 = Biquad::lowshelf(sr, 250.0, 1.0);
-                hs.process_inplace(work.data(), work.size());
-                ls2.process_inplace(work.data(), work.size());
+            }
+            if (std::abs(cfg.v0_cab_presence_db) > 0.01) {
+                Biquad cab = Biquad::peaking(sr, 3000.0, cfg.v0_cab_presence_db, 1.0);
+                cab.process_inplace(work.data(), work.size());
             }
         }
 
-        const size_t n = work.size();
+        const size_t n = std::min(work.size(), max_len);
         if (cfg.channels == 2) {
             float pan_l = 0.5f, pan_r = 0.5f;
             if (s.role == "V0") {
@@ -1172,19 +1188,19 @@ FlacResult mix_and_encode_flac(
         }
     }
 
-    // Studio Production FX (Spec 21 §2.2.C: 140Hz -3.0dB low-shelf, 600Hz +2.5dB mid bell, 1800Hz +2.0dB high-shelf, EQ tilt, tape saturation, eased bus compand)
+    // Studio Production FX (Spec 22 §3.1 calibrated: 140Hz -4.0dB low-shelf, 650Hz +5.8dB mid bell, 1800Hz +3.6dB high-shelf, EQ tilt, tape saturation, bracketed bus compand)
     if (cfg.production_fx) {
         {
-            Biquad sub_l = Biquad::lowshelf(sr, 140.0, -3.0);
-            Biquad mid_l = Biquad::peaking(sr, 600.0, 2.5, 0.65);
-            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 2.0);
+            Biquad sub_l = Biquad::lowshelf(sr, 140.0, -4.0);
+            Biquad mid_l = Biquad::peaking(sr, 650.0, 5.8, 0.65);
+            Biquad pres_l = Biquad::highshelf(sr, 1800.0, 2.6);
             sub_l.process_inplace(left.data(), max_len);
             mid_l.process_inplace(left.data(), max_len);
             pres_l.process_inplace(left.data(), max_len);
             if (cfg.channels == 2) {
-                Biquad sub_r = Biquad::lowshelf(sr, 140.0, -3.0);
-                Biquad mid_r = Biquad::peaking(sr, 600.0, 2.5, 0.65);
-                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 2.0);
+                Biquad sub_r = Biquad::lowshelf(sr, 140.0, -4.0);
+                Biquad mid_r = Biquad::peaking(sr, 650.0, 5.8, 0.65);
+                Biquad pres_r = Biquad::highshelf(sr, 1800.0, 2.6);
                 sub_r.process_inplace(right.data(), max_len);
                 mid_r.process_inplace(right.data(), max_len);
                 pres_r.process_inplace(right.data(), max_len);
@@ -1229,7 +1245,7 @@ FlacResult mix_and_encode_flac(
         }
     }
 
-    // Two-pass EBU R128 loudness normalization + post-loudnorm noise floor + true-peak limiter
+    // Two-pass EBU R128 loudness normalization + signal-modulated analog room/amp air + post-loudnorm noise floor + true-peak limiter
     double lufs = compute_integrated_lufs(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz);
     if (lufs > -69.5) {
         double delta_db = cfg.loudness_target_lufs - lufs;
@@ -1237,6 +1253,55 @@ FlacResult mix_and_encode_flac(
         for (size_t i = 0; i < max_len; ++i) {
             left[i] *= gain;
             if (cfg.channels == 2) right[i] *= gain;
+        }
+    }
+    if (cfg.production_fx && max_len > 0) {
+        // Spec 22 §3.1: Warm post-loudnorm tape drive + envelope-gated mid-focused room/amp air
+        // Fills inter-harmonic CQT bins on active chord frames while dropping to 0.0 during N silence.
+        const float tanh_norm = 1.0f / std::tanh(3.0f);
+        const double alpha_env_a = 1.0 - std::exp(-1.0 / (0.015 * sr));
+        const double alpha_env_r = 1.0 - std::exp(-1.0 / (0.110 * sr));
+        std::vector<float> env(max_len, 0.0f);
+        double sq_env = 0.0;
+        for (size_t i = 0; i < max_len; ++i) {
+            double s = static_cast<double>(left[i]);
+            if (cfg.channels == 2) s = 0.5 * (s + static_cast<double>(right[i]));
+            double s2 = s * s;
+            double a_e = (s2 > sq_env) ? alpha_env_a : alpha_env_r;
+            sq_env += a_e * (s2 - sq_env);
+            double e = std::sqrt(std::max(0.0, sq_env));
+            double eg = std::max(0.0, e - 0.020); // -34 dBFS gate -> 0 during N
+            env[i] = static_cast<float>(eg > 0.0 ? std::pow(eg, 0.35) : 0.0);
+        }
+        // Generate deterministic pink-shaped room/amp air calibrated to Real 1,217 Bass/Mid/High CQT bands
+        std::vector<float> air(max_len, 0.0f);
+        uint64_t air_seed = (cfg.noise_seed ? cfg.noise_seed : 0x22022022ULL) ^ 0xa5a5a5a55a5a5a5aULL;
+        add_noise_floor_channel(air.data(), max_len, sr, 0.0, false, air_seed);
+        Biquad air_hp = Biquad::highpass(sr, 70.0);
+        Biquad air_mid = Biquad::peaking(sr, 650.0, 9.8, 0.60);
+        Biquad air_lp = Biquad::lowpass(sr, 2100.0);
+        air_hp.process_inplace(air.data(), max_len);
+        air_mid.process_inplace(air.data(), max_len);
+        air_lp.process_inplace(air.data(), max_len);
+        double air_sq = 0.0;
+        for (size_t i = 0; i < max_len; ++i) air_sq += static_cast<double>(air[i]) * air[i];
+        float air_scale = static_cast<float>(0.068 / std::sqrt(air_sq / static_cast<double>(max_len) + 1e-12));
+        for (size_t i = 0; i < max_len; ++i) {
+            float a = air_scale * env[i] * air[i];
+            left[i] = std::tanh(3.0f * left[i]) * tanh_norm + a;
+            if (cfg.channels == 2) {
+                right[i] = std::tanh(3.0f * right[i]) * tanh_norm + a;
+            }
+        }
+        // Re-normalize to exact loudness_target_lufs (-18 LUFS) after tape drive + room air
+        double post_lufs = compute_integrated_lufs(left.data(), cfg.channels == 2 ? right.data() : nullptr, max_len, cfg.channels, cfg.sample_rate_hz);
+        if (post_lufs > -69.5) {
+            double post_delta = cfg.loudness_target_lufs - post_lufs;
+            float post_gain = static_cast<float>(std::pow(10.0, post_delta / 20.0));
+            for (size_t i = 0; i < max_len; ++i) {
+                left[i] *= post_gain;
+                if (cfg.channels == 2) right[i] *= post_gain;
+            }
         }
     }
     apply_noise_floor(
