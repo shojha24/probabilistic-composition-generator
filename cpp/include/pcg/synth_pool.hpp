@@ -9,16 +9,18 @@
 namespace pcg {
 
 struct SongStemInput {
-    std::string track;         // "chords", "bass", "melody", "percussion", or "mixed"
-    std::string role;          // "V0", "V1", "V2", "V9"
-    std::string midi_path;     // optional if midi_bytes is non-empty
+    std::string track;          // "chords", "bass", "melody", "percussion", or "mixed"
+    std::string role;           // "V0", "V1", "V2", "V9"
+    std::string soundfont_path; // optional per-stem override (Spec 22 §5.1); falls back to SongAudioJob::soundfont_path
+    std::string midi_path;      // optional if midi_bytes is non-empty
     std::vector<uint8_t> midi_bytes;
-    std::string out_flac_path; // empty if no stem flac requested (e.g. mixed)
+    std::string out_flac_path;  // empty if no stem flac requested (e.g. mixed)
 };
 
 struct SongAudioJob {
     int64_t ordinal = 0;
     std::string soundfont_path;
+    double detune_cents = 0.0; // v6.1: pitch-only FluidSynth tuning (zero time-stretch / label drift)
     std::vector<SongStemInput> stems;
     std::vector<std::string> selected_roles;
     bool render_mix = true;

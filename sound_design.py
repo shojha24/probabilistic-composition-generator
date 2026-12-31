@@ -101,7 +101,7 @@ POWER_CHORD_AMP_FILTERS: dict[str, str] = {
     "classic_rock": POWER_CHORD_DISTORTION_FILTER,
     "high_gain_metal": (
         "lowshelf=f=110:g=-3.5,"
-        "aeval='tanh(2.5*val(0))':c=same,"
+        "aeval='tanh(3.2*val(0))':c=same,"
         "equalizer=f=800:t=q:w=1.0:g=-3.0,"
         "lowpass=f=4200"
     ),
@@ -258,6 +258,35 @@ def sample_soundfont_for_ordinal(
     return available_soundfonts[seed % len(available_soundfonts)]
 
 
+def sample_soundfont_for_role(
+    available_soundfonts: list[Path],
+    root_seed: int,
+    ordinal: int,
+    role: str,
+) -> Path:
+    """Deterministically sample an independent SoundFont per role (Spec 22 §5.1)."""
+    if not available_soundfonts:
+        raise ValueError("available_soundfonts must not be empty")
+    if len(available_soundfonts) == 1:
+        return available_soundfonts[0]
+    seed = derive_seed(root_seed, f"soundfont-selection-{role}", ordinal)
+    return available_soundfonts[seed % len(available_soundfonts)]
+
+
+def sample_v0_cab_presence_for_ordinal(
+    root_seed: int,
+    ordinal: int,
+    max_db: float = 1.5,
+) -> float:
+    """Deterministically sample subtle V0 amp/cab coloration (+/-1.5 dB @ 3 kHz, Spec 22 §5.3)."""
+    if max_db <= 0.0:
+        return 0.0
+    seed = derive_seed(root_seed, "v0-cab-presence", ordinal)
+    import random
+    rng = random.Random(seed)
+    return rng.uniform(-max_db, max_db)
+
+
 def sample_gain_jitter_for_ordinal(
     root_seed: int,
     ordinal: int,
@@ -281,10 +310,10 @@ def sample_gain_jitter_for_ordinal(
 def sample_noise_floor_for_ordinal(
     root_seed: int,
     ordinal: int,
-    min_db: float = -58.0,
-    max_db: float = -46.0,
+    min_db: float = -64.0,
+    max_db: float = -54.0,
 ) -> tuple[float, str]:
-    """Deterministically sample per-song room/tape noise floor level (dBFS) and profile (Spec 21 §2.2.B)."""
+    """Deterministically sample per-song room/tape noise floor level (dBFS) and profile (Spec 21/22)."""
     seed = derive_seed(root_seed, "noise-floor", ordinal)
     import random
     rng = random.Random(seed)
@@ -297,16 +326,16 @@ def sample_amp_profile_for_ordinal(
     root_seed: int,
     ordinal: int,
 ) -> str:
-    """Deterministically sample guitar amp/cabinet profile for power-chord songs (Spec 21 §4.2)."""
+    """Deterministically sample guitar amp/cabinet profile for power-chord songs (Spec 22 §5.4)."""
     seed = derive_seed(root_seed, "amp-profile", ordinal)
     import random
     rng = random.Random(seed)
     roll = rng.random()
-    if roll < 0.25:
+    if roll < 0.20:
         return "clean_crunch"
-    if roll < 0.60:
+    if roll < 0.55:
         return "classic_rock"
-    if roll < 0.85:
+    if roll < 0.90:
         return "high_gain_metal"
     return "acoustic_dry"
 
@@ -332,7 +361,7 @@ def sample_codec_profile_for_ordinal(
 def sample_detune_for_ordinal(
     root_seed: int,
     ordinal: int,
-    detune_cents: float = 25.0,
+    detune_cents: float = 15.0,
 ) -> float:
     """Deterministically sample micro-tuning pitch drift in cents."""
     if detune_cents <= 0.0:

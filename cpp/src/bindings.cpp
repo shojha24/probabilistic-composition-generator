@@ -20,7 +20,7 @@ using namespace pcg;
 
 NB_MODULE(pcg_native, m) {
     m.doc() = "Native C++20 acceleration module for probabilistic-composition-generator";
-    m.attr("__version__") = "0.1.0";
+    m.attr("__version__") = "0.6.1";
 
     m.def("derive_seed_fnv1a64", &derive_seed_fnv1a64,
           nb::arg("root_seed"), nb::arg("domain"), nb::arg("ordinal"));
@@ -46,7 +46,8 @@ NB_MODULE(pcg_native, m) {
            const std::string& noise_floor_type,
            uint64_t noise_seed,
            const std::string& amp_profile,
-           const std::string& codec_profile) {
+           const std::string& codec_profile,
+           double v0_cab_presence_db) {
             MixConfig cfg;
             cfg.sample_rate_hz = sample_rate_hz;
             cfg.bit_depth = bit_depth;
@@ -58,6 +59,7 @@ NB_MODULE(pcg_native, m) {
             cfg.detune_cents = detune_cents;
             cfg.production_fx = production_fx;
             cfg.eq_tilt_db = eq_tilt_db;
+            cfg.v0_cab_presence_db = v0_cab_presence_db;
             cfg.power_chord_distortion = power_chord_distortion;
             cfg.amp_profile = amp_profile;
             cfg.codec_profile = codec_profile;
@@ -91,7 +93,8 @@ NB_MODULE(pcg_native, m) {
         nb::arg("noise_floor_type") = "",
         nb::arg("noise_seed") = 0,
         nb::arg("amp_profile") = "",
-        nb::arg("codec_profile") = ""
+        nb::arg("codec_profile") = "",
+        nb::arg("v0_cab_presence_db") = 0.0
     );
 
     m.def("mix_stems_batch",
@@ -117,6 +120,9 @@ NB_MODULE(pcg_native, m) {
                 j.mix_config.detune_cents = nb::cast<double>(mc["detune_cents"]);
                 j.mix_config.production_fx = nb::cast<bool>(mc["production_fx"]);
                 j.mix_config.eq_tilt_db = nb::cast<double>(mc["eq_tilt_db"]);
+                if (mc.contains("v0_cab_presence_db") && !mc["v0_cab_presence_db"].is_none()) {
+                    j.mix_config.v0_cab_presence_db = nb::cast<double>(mc["v0_cab_presence_db"]);
+                }
                 j.mix_config.power_chord_distortion = nb::cast<bool>(mc["power_chord_distortion"]);
                 if (mc.contains("noise_floor_db") && !mc["noise_floor_db"].is_none()) {
                     j.mix_config.noise_floor_db = nb::cast<double>(mc["noise_floor_db"]);
@@ -180,6 +186,9 @@ NB_MODULE(pcg_native, m) {
                 SongAudioJob j;
                 j.ordinal = nb::cast<int64_t>(pj["ordinal"]);
                 j.soundfont_path = nb::cast<std::string>(pj["soundfont_path"]);
+                if (pj.contains("detune_cents") && !pj["detune_cents"].is_none()) {
+                    j.detune_cents = nb::cast<double>(pj["detune_cents"]);
+                }
                 j.selected_roles = nb::cast<std::vector<std::string>>(pj["selected_roles"]);
                 j.render_mix = nb::cast<bool>(pj["render_mix"]);
                 if (pj.contains("out_mix_flac_path") && !pj["out_mix_flac_path"].is_none()) {
@@ -191,6 +200,9 @@ NB_MODULE(pcg_native, m) {
                     SongStemInput st;
                     st.track = nb::cast<std::string>(ps["track"]);
                     st.role = nb::cast<std::string>(ps["role"]);
+                    if (ps.contains("soundfont_path") && !ps["soundfont_path"].is_none()) {
+                        st.soundfont_path = nb::cast<std::string>(ps["soundfont_path"]);
+                    }
                     if (ps.contains("midi_path") && !ps["midi_path"].is_none()) {
                         st.midi_path = nb::cast<std::string>(ps["midi_path"]);
                     }
@@ -213,6 +225,9 @@ NB_MODULE(pcg_native, m) {
                 j.mix_config.detune_cents = nb::cast<double>(mc["detune_cents"]);
                 j.mix_config.production_fx = nb::cast<bool>(mc["production_fx"]);
                 j.mix_config.eq_tilt_db = nb::cast<double>(mc["eq_tilt_db"]);
+                if (mc.contains("v0_cab_presence_db") && !mc["v0_cab_presence_db"].is_none()) {
+                    j.mix_config.v0_cab_presence_db = nb::cast<double>(mc["v0_cab_presence_db"]);
+                }
                 j.mix_config.power_chord_distortion = nb::cast<bool>(mc["power_chord_distortion"]);
                 if (mc.contains("noise_floor_db") && !mc["noise_floor_db"].is_none()) {
                     j.mix_config.noise_floor_db = nb::cast<double>(mc["noise_floor_db"]);

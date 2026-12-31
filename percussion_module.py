@@ -273,7 +273,7 @@ class PercussionModule:
         if rng.random() < 0.60:
             cymbal_bar = "C" + cymbal_bar[1:]
 
-        # Per-N-segment drum policy (Spec 21 §2.2.B): 50% silent, 30% sparse/soft, 20% full break
+        # Per-N-segment drum policy (Spec 22 §3.2): 85% silent, 12% sparse/soft (-36 vel), 3% full break
         n_rng = random.Random((self.seed if self.seed is not None else 0) ^ 0x5A5A5A5A)
         slot_modes: list[str] = []
         current_n_mode: str | None = None
@@ -282,9 +282,9 @@ class PercussionModule:
             if self.no_chord_rest_policy and self._event_is_no_chord(event):
                 if current_n_mode is None:
                     n_roll = n_rng.random()
-                    if n_roll < 0.50:
+                    if n_roll < 0.85:
                         current_n_mode = "silent"
-                    elif n_roll < 0.80:
+                    elif n_roll < 0.97:
                         current_n_mode = "sparse"
                     else:
                         current_n_mode = "full"
@@ -309,7 +309,7 @@ class PercussionModule:
                     self.last_kit,
                     cymbal_on_both_halves=False,
                     rng=rng if self.velocity_humanization else None,
-                    velocity_offset=-25,
+                    velocity_offset=-36,
                 ))
             else:
                 tokens.extend(self._render_slot(

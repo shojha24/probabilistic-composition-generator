@@ -96,9 +96,9 @@ def test_spec21_percussion_n_segment_rest_policy():
             modes["full"] += 1
         else:
             modes["sparse"] += 1
-    assert 40 <= modes["silent"] <= 80, f"Unexpected silent count: {modes}"
-    assert 20 <= modes["sparse"] <= 55, f"Unexpected sparse count: {modes}"
-    assert 10 <= modes["full"] <= 40, f"Unexpected full count: {modes}"
+    assert 80 <= modes["silent"] <= 115, f"Unexpected silent count: {modes}"
+    assert 5 <= modes["sparse"] <= 35, f"Unexpected sparse count: {modes}"
+    assert 1 <= modes["full"] <= 20, f"Unexpected full count: {modes}"
 
 
 def test_spec21_macro_structure_quotas_and_markov_bridge():

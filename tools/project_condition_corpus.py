@@ -280,6 +280,8 @@ def _resolve_or_render_stems(
     fluidsynth_bin: str = "fluidsynth",
     ffmpeg_bin: str = "ffmpeg",
     power_chord_distortion: bool = True,
+    per_stem_soundfonts: bool = False,
+    detune_cents: float = 0.0,
 ) -> dict[str, Any]:
     # 1. Check if canonical manifest has audio already rendered
     canonical_audio = canonical_manifest.get("sound_design", {}).get("audio")
@@ -326,8 +328,15 @@ def _resolve_or_render_stems(
         try:
             cached = json.loads(stems_manifest_path.read_text(encoding="utf-8"))
             audio_records = cached.get("audio", {}).get("records", {})
-            all_present = True
+            cache_detune = float(cached.get("detune_cents", -1.0))
+            cache_per_stem = bool(cached.get("per_stem_soundfonts", True))
+            all_present = (
+                abs(cache_detune - float(detune_cents)) < 1e-6
+                and cache_per_stem == bool(per_stem_soundfonts)
+            )
             for rec in records:
+                if not all_present:
+                    break
                 ord_str = str(rec["ordinal"])
                 ord_audio = audio_records.get(ord_str)
                 if not isinstance(ord_audio, dict) or not isinstance(ord_audio.get("stems"), dict):
@@ -348,8 +357,13 @@ def _resolve_or_render_stems(
                     ord_str: audio_records[ord_str]["stems"]
                     for ord_str in audio_records
                 }
+                soundfonts_by_ordinal = {
+                    ord_str: audio_records[ord_str].get("soundfonts_by_role", {})
+                    for ord_str in audio_records
+                }
                 return {
                     "stems_records": stems_records,
+                    "soundfonts_by_ordinal": soundfonts_by_ordinal,
                     "renderer": cached.get("audio", {}).get("renderer"),
                     "asset": cached.get("audio", {}).get("asset"),
                     "stems_dir": resolved_stems_dir,
@@ -407,7 +421,9 @@ def _resolve_or_render_stems(
         fluidsynth_bin=fluidsynth_bin,
         ffmpeg_bin=ffmpeg_bin,
         render_mix=False,
+        detune_cents=detune_cents,
         power_chord_distortion=power_chord_distortion,
+        per_stem_soundfonts=per_stem_soundfonts,
     )
 
     _write_json(
@@ -415,6 +431,8 @@ def _resolve_or_render_stems(
         {
             "canonical_path": str(canonical_path.resolve()),
             "seed": seed,
+            "detune_cents": float(detune_cents),
+            "per_stem_soundfonts": bool(per_stem_soundfonts),
             "audio": stems_audio,
         },
     )
@@ -426,8 +444,13 @@ def _resolve_or_render_stems(
         str(rec["ordinal"]): stems_audio["records"][str(rec["ordinal"])]["stems"]
         for rec in records
     }
+    soundfonts_by_ordinal = {
+        str(rec["ordinal"]): stems_audio["records"][str(rec["ordinal"])].get("soundfonts_by_role", {})
+        for rec in records
+    }
     return {
         "stems_records": stems_records,
+        "soundfonts_by_ordinal": soundfonts_by_ordinal,
         "renderer": stems_audio.get("renderer"),
         "asset": stems_audio.get("asset"),
         "stems_dir": resolved_stems_dir,
@@ -458,6 +481,7 @@ def _project_one(
     power_chord_distortion: bool = True,
     noise_floor: bool = True,
     codec_aug: bool = True,
+    per_stem_soundfonts: bool = False,
     stems_data: dict[str, Any] | None = None,
     fluidsynth_bin: str,
     ffmpeg_bin: str,
@@ -626,6 +650,8 @@ def _project_one(
                     stems_dir=None,
                     fluidsynth_bin=fluidsynth_bin,
                     ffmpeg_bin=ffmpeg_bin,
+                    per_stem_soundfonts=per_stem_soundfonts,
+                    detune_cents=detune_cents,
                 )
             from audio_render import mix_audio_bundle_from_stems
 
@@ -646,6 +672,7 @@ def _project_one(
                 power_chord_distortion=power_chord_distortion,
                 noise_floor=noise_floor,
                 codec_aug=codec_aug,
+                stems_detuned=True,
             )
             manifest["sound_design"]["stage"] = "audio"
             manifest["sound_design"]["audio_rendered"] = True
@@ -655,9 +682,14 @@ def _project_one(
                 "directory": str((condition_dir / "audio").resolve()),
                 "records": audio["records"],
             }
+            sf_by_ord = stems_data.get("soundfonts_by_ordinal", {})
             for record in manifest["records"]:
                 record["audio_rendered"] = True
-                record["audio"] = audio["records"][str(record["ordinal"])]
+                ord_str = str(record["ordinal"])
+                rec_audio = audio["records"][ord_str]
+                if ord_str in sf_by_ord and sf_by_ord[ord_str]:
+                    rec_audio["soundfonts_by_role"] = sf_by_ord[ord_str]
+                record["audio"] = rec_audio
         _write_json(manifest_path, manifest)
     elapsed = time.time() - start_time
     print(f"[{condition}] Completed condition '{condition}' in {elapsed:.1f}s.\n", flush=True)
@@ -684,6 +716,7 @@ def project_conditions(
     power_chord_distortion: bool = True,
     noise_floor: bool = True,
     codec_aug: bool = True,
+    per_stem_soundfonts: bool = False,
     stems_dir: str | Path | None = None,
     fluidsynth_bin: str = "fluidsynth",
     ffmpeg_bin: str = "ffmpeg",
@@ -750,6 +783,8 @@ def project_conditions(
             fluidsynth_bin=fluidsynth_bin,
             ffmpeg_bin=ffmpeg_bin,
             power_chord_distortion=power_chord_distortion,
+            per_stem_soundfonts=per_stem_soundfonts,
+            detune_cents=detune_cents,
         )
     results = [
         _project_one(
@@ -775,6 +810,7 @@ def project_conditions(
             power_chord_distortion=power_chord_distortion,
             noise_floor=noise_floor,
             codec_aug=codec_aug,
+            per_stem_soundfonts=per_stem_soundfonts,
             stems_data=stems_data,
             fluidsynth_bin=fluidsynth_bin,
             ffmpeg_bin=ffmpeg_bin,
@@ -861,6 +897,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Apply deterministic lossy MP3/AAC codec round-trip and vintage bandwidth augmentation (default: True, Spec 21 §5.1).",
     )
     parser.add_argument(
+        "--per-stem-soundfonts",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Sample an independent GM SoundFont per role (V0/V1/V2/V9) in each song (default: False in v6.1 to isolate confounders).",
+    )
+    parser.add_argument(
         "--stems-dir",
         help="Directory to store or reuse shared audio stems (defaults to <out-dir>/_stems).",
     )
@@ -914,6 +956,7 @@ def _main_impl(args: argparse.Namespace) -> None:
         power_chord_distortion=args.power_chord_distortion,
         noise_floor=args.noise_floor,
         codec_aug=args.codec_aug,
+        per_stem_soundfonts=args.per_stem_soundfonts,
         stems_dir=args.stems_dir,
         fluidsynth_bin=args.fluidsynth,
         ffmpeg_bin=args.ffmpeg,
