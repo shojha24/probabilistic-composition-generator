@@ -84,7 +84,8 @@ python3 target_corpus_gen.py \
   --pop-rock-ratio 0.85 \
   --bimodal-natural-ratio 0.60 \
   --triad-target-scale 1.0 \
-  --sustained-inversion-rate 0.02 \
+  --temperature 1.60 \
+  --sustained-inversion-rate 0.085 \
   --no-chord-rate 0.036 \
   --macro-structure-rate 0.85 \
   --slice-inversions \
@@ -168,12 +169,15 @@ python3 render.py \
 - **Piano damper pedal**: CC64 sustain pedal events across chord transitions.
 
 ```bash
-# Mandatory Pre-Flight Realism Audit (Spec 22 Pillar 0):
+# Mandatory Pre-Flight Realism Audit (Spec 22/23 Pillar 0):
 # Run this 100-song smoke check BEFORE launching any 5,000-song render!
-python3 tools/audit_preflight.py --out-dir ./gen/preflight-v6
+python3 tools/audit/audit_preflight.py --dist-dir ./distributions --overlap-cert ./distributions/overlap_certificate.json --out-dir ./gen/preflight-v7
 
 SOUNDFONT_DIR="./soundfonts"
 FALLBACK_SOUNDFONT="./soundfonts/MuseScore_General_Full.sf2"
+
+# Clear stale cached stems before re-rendering a new corpus version into the same out-dir
+rm -rf ./gen/acr-conditions-5k/_stems
 
 python3 tools/project_condition_corpus.py \
   --canonical ./gen/acr-canonical-5k-all-roles.txt \

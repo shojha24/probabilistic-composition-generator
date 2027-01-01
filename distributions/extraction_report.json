@@ -1,45 +1,45 @@
 {
   "corpora": {
-    "McGill Billboard": {
-      "files": 0,
-      "chords": 119978,
-      "runs": 1477,
-      "genre": "pop_rock",
-      "key_failures": 0,
-      "chord_failures": 0
-    },
     "iReal Pro": {
       "files": 0,
-      "chords": 134924,
-      "runs": 2421,
+      "chords": 123927,
+      "runs": 2266,
       "genre": "jazz",
-      "key_failures": 0,
-      "chord_failures": 0
-    },
-    "isophonics": {
-      "files": 0,
-      "chords": 19100,
-      "runs": 323,
-      "genre": "pop_rock",
       "key_failures": 0,
       "chord_failures": 0
     },
     "Weimar Jazz Database": {
       "files": 0,
-      "chords": 26098,
-      "runs": 450,
+      "chords": 25847,
+      "runs": 446,
       "genre": "jazz",
       "key_failures": 27,
       "chord_failures": 0
+    },
+    "Chordonomicon": {
+      "files": 191850,
+      "chords": 14236160,
+      "runs": 859256,
+      "genre": "pop_rock",
+      "key_failures": 0,
+      "chord_failures": 0
     }
   },
-  "total_files": 3591,
-  "total_songs_with_chords": 3591,
-  "total_chords_parsed": 300100,
-  "total_runs": 4671,
+  "total_files": 194212,
+  "total_songs_with_chords": 194212,
+  "total_chords_parsed": 14385934,
+  "total_runs": 861968,
   "skipped_no_key": 27,
   "skipped_unknown_corpus": 0,
   "parse_errors": 0,
   "chord_parse_failures": 0,
+  "unison_seeded_from_power": {
+    "genre": "pop_rock",
+    "scale": 0.75,
+    "states_seeded": 12,
+    "chords_seeded": 220878,
+    "l1_edges_added": 1094,
+    "l2_edges_added": 12952
+  },
   "validation_problems": []
 }

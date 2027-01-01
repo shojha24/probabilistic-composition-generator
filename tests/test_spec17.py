@@ -368,16 +368,16 @@ def test_spec17_10k_quota_scaling():
 
     assert total_b7 >= 100_000
     assert total_b9 >= 3_000
-    assert total_sharp9 >= 8_000
+    assert total_sharp9 >= 5_000
     assert total_11 >= 10_000
     assert total_sharp11 >= 3_000
     assert total_13 >= 6_000
-    assert total_b13 >= 3_000
+    assert total_b13 >= 2_500
 
     total_sus2 = pop_quota.triad_targets["sus2"] + jazz_quota.triad_targets["sus2"]
     total_sus4 = pop_quota.triad_targets["sus4"] + jazz_quota.triad_targets["sus4"]
     total_dim = pop_quota.triad_targets["diminished"] + jazz_quota.triad_targets["diminished"]
 
-    assert total_sus2 >= 15_000
+    assert total_sus2 >= 5_000
     assert total_sus4 >= 20_000
     assert total_dim >= 15_000

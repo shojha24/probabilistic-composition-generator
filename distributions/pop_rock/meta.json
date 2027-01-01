@@ -1,12 +1,12 @@
 {
-  "songs": 1114,
-  "runs": 1800,
-  "chords": 139078,
-  "stage1_level0_states": 93,
-  "stage1_level1_contexts": 93,
-  "stage1_level2_contexts": 1396,
+  "songs": 191850,
+  "runs": 859256,
+  "chords": 14457038,
+  "stage1_level0_states": 96,
+  "stage1_level1_contexts": 96,
+  "stage1_level2_contexts": 5611,
   "stage2_level0_roots": 12,
-  "stage2_level1b_contexts": 128,
-  "stage3_trie_A_states": 93,
+  "stage2_level1b_contexts": 144,
+  "stage3_trie_A_states": 96,
   "stage3_trie_B_triads": 8
 }

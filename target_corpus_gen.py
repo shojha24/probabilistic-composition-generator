@@ -62,7 +62,7 @@ TARGET_LABEL_DIRS: Dict[str, str] = {
 }
 RARE_TRIAD_TARGETS: Dict[str, Dict[str, int]] = {
     "jazz": {
-        "sus2": 600,
+        "sus2": 250,
         "augmented": 600,
         "diminished": 1_000,
         "1": 0,
@@ -70,11 +70,11 @@ RARE_TRIAD_TARGETS: Dict[str, Dict[str, int]] = {
         "sus4": 1_800,
     },
     "pop_rock": {
-        "sus2": 1_800,
+        "sus2": 450,
         "augmented": 800,
         "diminished": 1_000,
-        "1": 3_000,
-        "5": 10_200,
+        "1": 1_200,
+        "5": 9_500,
         "sus4": 4_500,
     },
 }
@@ -91,11 +91,11 @@ RARE_EXTENSION_TARGETS: Dict[str, Dict[str, int]] = {
     "pop_rock": {
         "b7": 20_000,
         "b9": 350,
-        "#9": 1_800,
+        "#9": 500,
         "11": 2_000,
         "#11": 400,
         "13": 900,
-        "b13": 450,
+        "b13": 250,
     },
 }
 DENSE_EXTENSION_TARGETS: Dict[str, Dict[int, int]] = {
@@ -515,7 +515,7 @@ class TargetChordGenerator(ChordGenerator):
         self,
         *args,
         instrument_profile: Optional[str] = None,
-        sustained_inversion_rate: float = 0.02,
+        sustained_inversion_rate: float = 0.085,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -1846,7 +1846,7 @@ def generate_target_corpus(
     triad_target_scale: float = 1.0,
     bimodal_natural_ratio: float = 0.0,
     slice_inversions: bool = False,
-    sustained_inversion_rate: float = 0.02,
+    sustained_inversion_rate: float = 0.085,
     macro_structure_rate: float = 0.85,
 ) -> Dict[str, List[List[dict]]]:
     """Generate the quota-driven §08 corpus without mixing genre models.
@@ -2190,8 +2190,8 @@ def parse_args():
     parser.add_argument(
         "--sustained-inversion-rate",
         type=float,
-        default=0.02,
-        help="Probability of sustained first (/3) or second (/5) inversion chords on whole/half note durations. Default: 0.02.",
+        default=0.085,
+        help="Probability of sustained first (/3) or second (/5) inversion chords on whole/half note durations. Default: 0.085.",
     )
     parser.add_argument(
         "--macro-structure-rate",

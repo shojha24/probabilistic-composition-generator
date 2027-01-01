@@ -94,8 +94,8 @@ NOTE_TO_PC = {
 # whatever the extraction script actually emits, not to the spec's prose
 # description of it.
 try:
-    from extract_distributions import QUALITY_TO_TRIAD as _EXT_QUALITY_TO_TRIAD
-    from extract_distributions import QUALITY_TO_7TH as _EXT_QUALITY_TO_7TH
+    from tools.distributions.extract_distributions import QUALITY_TO_TRIAD as _EXT_QUALITY_TO_TRIAD
+    from tools.distributions.extract_distributions import QUALITY_TO_7TH as _EXT_QUALITY_TO_7TH
 except ImportError:
     _EXT_QUALITY_TO_TRIAD = None
     _EXT_QUALITY_TO_7TH = None
@@ -182,7 +182,7 @@ GENRE_LABEL_DIRS: Dict[str, str] = {
 }
 
 # Stage 1 Level-1 temperature defaults, §10.3.
-GENRES_TO_TEMPS: Dict[str, float] = {"pop_rock": 2.2, "jazz": 2.0}
+GENRES_TO_TEMPS: Dict[str, float] = {"pop_rock": 1.6, "jazz": 2.0}
 
 # Self-transition discount default table, §10.3. delta=1.0 is a no-op;
 # lower values actively suppress exact (Root,Triad) repeats (§8's
@@ -706,16 +706,15 @@ def reconstruct_harte(root_name: str, triad: str, bass_name: str,
     if triad is None:
         return "N"
     base = QUALITY_SHORTHAND.get((triad, seventh))
+    extra_seventh: List[str] = []
     if base is None:
         # No attested quality token covers this exact (triad,seventh) pair
-        # (e.g. a bb7 landing on an unusual triad). Never fall back to a
-        # generic "maj"/"min" here -- that would silently discard both the
-        # true triad *and* the seventh. Keep the real triad token and
-        # surface the seventh explicitly instead.
+        # (e.g. aug+7 or sus4+7). Keep the real triad token and fold the
+        # seventh into the single parenthesized extension list (never double parens).
         base = _TRIAD_FALLBACK.get(triad, triad)
         if seventh != "N":
-            base = f"{base}({seventh})"
-    exts = [t for t in (ninth, eleventh, thirteenth) if t != "N"]
+            extra_seventh = [seventh]
+    exts = extra_seventh + [t for t in (ninth, eleventh, thirteenth) if t != "N"]
     result = root_name + ":" + base
     if exts:
         result += "(" + ",".join(exts) + ")"

@@ -1,0 +1,515 @@
+{
+  "csv_paths": [
+    "data/chordonomicon_v2_pop_rock_harte_part1.csv",
+    "data/chordonomicon_v2_pop_rock_harte_part2.csv"
+  ],
+  "benchmark_songs_indexed": 1217,
+  "ngram_len": 10,
+  "min_shared_ngrams": 2,
+  "songs_scanned": 246582,
+  "songs_flagged_overlap": 54732,
+  "songs_remaining_clean": 191850,
+  "elapsed_seconds": 10.6,
+  "top_matches_sample": [
+    {
+      "chordonomicon_id": "601377",
+      "main_genre": "rock",
+      "spotify_song_id": "2g7gviEeJr6pyxO7G35EWQ",
+      "shared_ngrams": 61,
+      "bench_id": "TRNJJIG149E3F26E26",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Meat Loaf",
+      "bench_title": "Paradise By The Dashboard Light (Live (taken from Storytellers))"
+    },
+    {
+      "chordonomicon_id": "613917",
+      "main_genre": "pop",
+      "spotify_song_id": "5QukmWtZgUbqLmjDmqLbRa",
+      "shared_ngrams": 58,
+      "bench_id": "TRMWQVB149E3DC947C",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "David Bowie",
+      "bench_title": "Space Oddity (1999 Digital Remaster)"
+    },
+    {
+      "chordonomicon_id": "123434",
+      "main_genre": "pop",
+      "spotify_song_id": "16COzZ7jCVn3O8b8ZgviOx",
+      "shared_ngrams": 48,
+      "bench_id": "TRIMFLU127F88D9DC2",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Backstreet Boys",
+      "bench_title": "I Want It That Way"
+    },
+    {
+      "chordonomicon_id": "610727",
+      "main_genre": "rock",
+      "spotify_song_id": "6Lah4wdkr7j8QeABkuZrdK",
+      "shared_ngrams": 48,
+      "bench_id": "TRMWQVB149E3DC947C",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "David Bowie",
+      "bench_title": "Space Oddity (1999 Digital Remaster)"
+    },
+    {
+      "chordonomicon_id": "597929",
+      "main_genre": "rock",
+      "spotify_song_id": "1mnQiO568zXIrUncttTZGp",
+      "shared_ngrams": 47,
+      "bench_id": "TRLQMKN149E34BB767",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "Queen",
+      "bench_title": "Good Old-Fashioned Lover Boy"
+    },
+    {
+      "chordonomicon_id": "168728",
+      "main_genre": "pop rock",
+      "spotify_song_id": "2iWf5FmwJ8KPlpe5ZXZfW9",
+      "shared_ngrams": 45,
+      "bench_id": "TRODQFS149E3D43363",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Corey Hart",
+      "bench_title": "In Your Soul"
+    },
+    {
+      "chordonomicon_id": "97221",
+      "main_genre": "pop",
+      "spotify_song_id": "43YC4iYmSsYueViJR4dBGA",
+      "shared_ngrams": 44,
+      "bench_id": "TRNGATQ127F9D5667B",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Metallica",
+      "bench_title": "Nothing Else Matters"
+    },
+    {
+      "chordonomicon_id": "642718",
+      "main_genre": "rock",
+      "spotify_song_id": "19nEbLE6eLXatpuMw3rdtM",
+      "shared_ngrams": 44,
+      "bench_id": "TRBPRKY149E3DD8368",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Commodores",
+      "bench_title": "Nightshift"
+    },
+    {
+      "chordonomicon_id": "636122",
+      "main_genre": "rock",
+      "spotify_song_id": "1SWmFiFSIBoDbQJjNKC7SR",
+      "shared_ngrams": 42,
+      "bench_id": "TRXHNQE149E2E0FFA2",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Bob Seger \uff06 The Silver Bullet Band",
+      "bench_title": "Against the Wind"
+    },
+    {
+      "chordonomicon_id": "420934",
+      "main_genre": "rock",
+      "spotify_song_id": "6AAa4zIwllv49ACRh2ndLh",
+      "shared_ngrams": 41,
+      "bench_id": "TRVMDDH149E35AF0D8",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "Queen",
+      "bench_title": "Bohemian Rhapsody"
+    },
+    {
+      "chordonomicon_id": "180664",
+      "main_genre": "pop rock",
+      "spotify_song_id": "7tlIaaKuFHdwqOPAHcEQZH",
+      "shared_ngrams": 38,
+      "bench_id": "TROWKIP149E32811AC",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "And I Love Her"
+    },
+    {
+      "chordonomicon_id": "273833",
+      "main_genre": "rock",
+      "spotify_song_id": "7DzktdAh3zTT5Li8vam9tt",
+      "shared_ngrams": 38,
+      "bench_id": "TRLTQKF149E3F05633",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "While My Guitar Gently Weeps"
+    },
+    {
+      "chordonomicon_id": "533285",
+      "main_genre": "rock",
+      "spotify_song_id": "",
+      "shared_ngrams": 38,
+      "bench_id": "TRYOQFR127F9B8917C",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Denver, John",
+      "bench_title": "Take Me Home, Country Roads"
+    },
+    {
+      "chordonomicon_id": "591499",
+      "main_genre": "rock",
+      "spotify_song_id": "1px8WaeDcaR2vNToOOvwIm",
+      "shared_ngrams": 38,
+      "bench_id": "TRYOQFR127F9B8917C",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Denver, John",
+      "bench_title": "Take Me Home, Country Roads"
+    },
+    {
+      "chordonomicon_id": "349574",
+      "main_genre": "pop rock",
+      "spotify_song_id": "6ZQgooEk8PvsLxedYaT6Oa",
+      "shared_ngrams": 37,
+      "bench_id": "TRUEYTA149E35FAE18",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "Across the Universe"
+    },
+    {
+      "chordonomicon_id": "418451",
+      "main_genre": "rock",
+      "spotify_song_id": "",
+      "shared_ngrams": 37,
+      "bench_id": "TRKDRGR149E3441958",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "Girl"
+    },
+    {
+      "chordonomicon_id": "622435",
+      "main_genre": "pop",
+      "spotify_song_id": "3YxCkI6lEsqzxAZyPi7VqP",
+      "shared_ngrams": 37,
+      "bench_id": "TRKDRGR149E3441958",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "Girl"
+    },
+    {
+      "chordonomicon_id": "81833",
+      "main_genre": "rock",
+      "spotify_song_id": "7mxjQ7KGfSy8LSkEuKnX7Y",
+      "shared_ngrams": 36,
+      "bench_id": "TRBJSDA149E3148051",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "08. Eight Days a Week"
+    },
+    {
+      "chordonomicon_id": "210395",
+      "main_genre": "rock",
+      "spotify_song_id": "35ItUJlMtjOQW3SSiTCrrw",
+      "shared_ngrams": 36,
+      "bench_id": "TRKNDJC149E39779D7",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "Queen",
+      "bench_title": "Crazy Little Thing Called Love"
+    },
+    {
+      "chordonomicon_id": "261571",
+      "main_genre": "pop rock",
+      "spotify_song_id": "4sIpCExVgGqWAXdheuP5kU",
+      "shared_ngrams": 36,
+      "bench_id": "TRYOQFR127F9B8917C",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Denver, John",
+      "bench_title": "Take Me Home, Country Roads"
+    },
+    {
+      "chordonomicon_id": "344772",
+      "main_genre": "rock",
+      "spotify_song_id": "4vHb50VkxDzHYwLiHfWczK",
+      "shared_ngrams": 36,
+      "bench_id": "TRIMFLU127F88D9DC2",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Backstreet Boys",
+      "bench_title": "I Want It That Way"
+    },
+    {
+      "chordonomicon_id": "418448",
+      "main_genre": "rock",
+      "spotify_song_id": "2HvTGx5fzFGpHSyRNvXd9T",
+      "shared_ngrams": 36,
+      "bench_id": "TRBJSDA149E3148051",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "08. Eight Days a Week"
+    },
+    {
+      "chordonomicon_id": "447588",
+      "main_genre": "pop rock",
+      "spotify_song_id": "1YiAY1oCmkFjUabQL9gos4",
+      "shared_ngrams": 36,
+      "bench_id": "TRTHNKG149E39EED20",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Cheap Trick",
+      "bench_title": "Dream Police"
+    },
+    {
+      "chordonomicon_id": "636842",
+      "main_genre": "pop",
+      "spotify_song_id": "3HzMxBV957tidhL2ft7KXA",
+      "shared_ngrams": 36,
+      "bench_id": "TRDTLSY149E3B1D11A",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "The Cowsills",
+      "bench_title": "Hair"
+    },
+    {
+      "chordonomicon_id": "214646",
+      "main_genre": "pop",
+      "spotify_song_id": "3J5xMRTcSineue4yQZFBGL",
+      "shared_ngrams": 35,
+      "bench_id": "TRYOQFR127F9B8917C",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Denver, John",
+      "bench_title": "Take Me Home, Country Roads"
+    },
+    {
+      "chordonomicon_id": "252491",
+      "main_genre": "pop",
+      "spotify_song_id": "1GBe2Gnd29NfbbHfn30xPM",
+      "shared_ngrams": 35,
+      "bench_id": "TRNGATQ127F9D5667B",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Metallica",
+      "bench_title": "Nothing Else Matters"
+    },
+    {
+      "chordonomicon_id": "341322",
+      "main_genre": "pop rock",
+      "spotify_song_id": "6urCAbunOQI4bLhmGpX7iS",
+      "shared_ngrams": 35,
+      "bench_id": "TRKRPZT127FA28B9CD",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "No Doubt",
+      "bench_title": "Don't Speak"
+    },
+    {
+      "chordonomicon_id": "342038",
+      "main_genre": "pop",
+      "spotify_song_id": "5EQzuYfTZt7B2LqlvTF49l",
+      "shared_ngrams": 35,
+      "bench_id": "TRMVPBD127F8C987A1",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Celine Dion",
+      "bench_title": "It's All Coming Back To Me Now"
+    },
+    {
+      "chordonomicon_id": "170426",
+      "main_genre": "pop",
+      "spotify_song_id": "2kgnKo9QCHpohSPxkDStLy",
+      "shared_ngrams": 34,
+      "bench_id": "TRHPMDJ149E38C891C",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "In My Life"
+    },
+    {
+      "chordonomicon_id": "440261",
+      "main_genre": "soul",
+      "spotify_song_id": "",
+      "shared_ngrams": 34,
+      "bench_id": "TRNVHIM149E375DDA7",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Barry White",
+      "bench_title": "You're The First, The Last, My Everything"
+    },
+    {
+      "chordonomicon_id": "327059",
+      "main_genre": "rock",
+      "spotify_song_id": "25lSL2ynYebp2WZSShrSM5",
+      "shared_ngrams": 33,
+      "bench_id": "TRWAPTY127F9B8879D",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Led Zeppelin",
+      "bench_title": "Stairway To Heaven"
+    },
+    {
+      "chordonomicon_id": "376138",
+      "main_genre": "rock",
+      "spotify_song_id": "566JK3Jw6Elm5oydYhUXAu",
+      "shared_ngrams": 33,
+      "bench_id": "TRRRITA149E3D68729",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Chicago",
+      "bench_title": "Old Days"
+    },
+    {
+      "chordonomicon_id": "386907",
+      "main_genre": "soul",
+      "spotify_song_id": "2O9llQaI7q6FPY2afs9k8R",
+      "shared_ngrams": 33,
+      "bench_id": "TRQAGLO149E37AC02D",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Michael Jackson",
+      "bench_title": "I Just Can't Stop Loving You"
+    },
+    {
+      "chordonomicon_id": "418453",
+      "main_genre": "rock",
+      "spotify_song_id": "",
+      "shared_ngrams": 33,
+      "bench_id": "TRVDAIN149E33F2136",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "Till There Was You"
+    },
+    {
+      "chordonomicon_id": "430571",
+      "main_genre": "pop",
+      "spotify_song_id": "0wrP0xZaYJ3QHytzkkyl70",
+      "shared_ngrams": 33,
+      "bench_id": "TRGHTPH127F9D5296E",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Mike Oldfield",
+      "bench_title": "Moonlight Shadow"
+    },
+    {
+      "chordonomicon_id": "608203",
+      "main_genre": "rock",
+      "spotify_song_id": "3ssnFwx5lu6qxhLBR0vutB",
+      "shared_ngrams": 33,
+      "bench_id": "TRFUZDL149E30E73C9",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Jefferson Starship",
+      "bench_title": "Count on Me"
+    },
+    {
+      "chordonomicon_id": "119075",
+      "main_genre": "pop rock",
+      "spotify_song_id": "0ACyYaLZ6kiFH884LY13oW",
+      "shared_ngrams": 32,
+      "bench_id": "TRAVBNX149E3F1BDEB",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "",
+      "bench_title": ""
+    },
+    {
+      "chordonomicon_id": "599989",
+      "main_genre": "rock",
+      "spotify_song_id": "05mzctclS0ZqqTLEiDIGkt",
+      "shared_ngrams": 32,
+      "bench_id": "TRBEMQC149E3E06D32",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Bachman-Turner Overdrive",
+      "bench_title": "Roll On Down The Highway"
+    },
+    {
+      "chordonomicon_id": "608455",
+      "main_genre": "rock",
+      "spotify_song_id": "3unwRUV5qbjMmH3NJtaODy",
+      "shared_ngrams": 32,
+      "bench_id": "TRPLBLU149E3BFA2C6",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Andy Gibb",
+      "bench_title": "Shadow Dancing"
+    },
+    {
+      "chordonomicon_id": "89422",
+      "main_genre": "alternative",
+      "spotify_song_id": "1guCON9841cQwAlbNplLsY",
+      "shared_ngrams": 31,
+      "bench_id": "TRNGATQ127F9D5667B",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Metallica",
+      "bench_title": "Nothing Else Matters"
+    },
+    {
+      "chordonomicon_id": "104994",
+      "main_genre": "pop rock",
+      "spotify_song_id": "1NXUZThFd0pw5CpM4ihc9O",
+      "shared_ngrams": 31,
+      "bench_id": "TRNGATQ127F9D5667B",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Metallica",
+      "bench_title": "Nothing Else Matters"
+    },
+    {
+      "chordonomicon_id": "176271",
+      "main_genre": "rock",
+      "spotify_song_id": "6N3It2r1uODqsYEcZC4S29",
+      "shared_ngrams": 31,
+      "bench_id": "TRKPXZR149E37A7F22",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "The Babys",
+      "bench_title": "Every Time I Think Of You"
+    },
+    {
+      "chordonomicon_id": "212631",
+      "main_genre": "pop",
+      "spotify_song_id": "4haa75GTHE3CGntDTBkGNe",
+      "shared_ngrams": 31,
+      "bench_id": "TRWJCNM149E3C47D09",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "The Righteous Brothers",
+      "bench_title": "Unchained Melody"
+    },
+    {
+      "chordonomicon_id": "420651",
+      "main_genre": "rock",
+      "spotify_song_id": "1mnQiO568zXIrUncttTZGp",
+      "shared_ngrams": 31,
+      "bench_id": "TRLQMKN149E34BB767",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "Queen",
+      "bench_title": "Good Old-Fashioned Lover Boy"
+    },
+    {
+      "chordonomicon_id": "429885",
+      "main_genre": "pop",
+      "spotify_song_id": "6QWbeMrUQzsLOf5O46bYeY",
+      "shared_ngrams": 31,
+      "bench_id": "TRNGATQ127F9D5667B",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Metallica",
+      "bench_title": "Nothing Else Matters"
+    },
+    {
+      "chordonomicon_id": "599880",
+      "main_genre": "pop",
+      "spotify_song_id": "5JGdpqo9wrRtOZtui5GShI",
+      "shared_ngrams": 31,
+      "bench_id": "TRJYKUB149E38EF744",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Cher",
+      "bench_title": "Just Like Jesse James"
+    },
+    {
+      "chordonomicon_id": "111777",
+      "main_genre": "rock",
+      "spotify_song_id": "09x9v1o51dbqi5H0u7UGfp",
+      "shared_ngrams": 30,
+      "bench_id": "TRECLAG149E3600A62",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "I Will"
+    },
+    {
+      "chordonomicon_id": "230914",
+      "main_genre": "pop",
+      "spotify_song_id": "5EQzuYfTZt7B2LqlvTF49l",
+      "shared_ngrams": 30,
+      "bench_id": "TRMVPBD127F8C987A1",
+      "bench_corpus": "MARL-Chords",
+      "bench_artist": "Celine Dion",
+      "bench_title": "It's All Coming Back To Me Now"
+    },
+    {
+      "chordonomicon_id": "331160",
+      "main_genre": "rock",
+      "spotify_song_id": "4joiWvli4qJVEW6qZV2i2J",
+      "shared_ngrams": 30,
+      "bench_id": "TRVZDLF149E384ADE5",
+      "bench_corpus": "Isophonics",
+      "bench_artist": "The Beatles",
+      "bench_title": "All My Loving"
+    },
+    {
+      "chordonomicon_id": "353567",
+      "main_genre": "rock",
+      "spotify_song_id": "7wawEkN4nhPqSBWleGvdxa",
+      "shared_ngrams": 30,
+      "bench_id": "TRWZECN149E3D4E5F0",
+      "bench_corpus": "Billboard-Chords",
+      "bench_artist": "Meat Loaf",
+      "bench_title": "You Took The Words Right Out Of My Mouth ((Hot Summer Nights) live taken from Storytellers)"
+    }
+  ]
+}

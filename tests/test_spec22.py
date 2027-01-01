@@ -26,7 +26,7 @@ from sound_design import (
     sample_v0_cab_presence_for_ordinal,
 )
 from target_corpus_gen import generate_target_corpus
-from tools.audit_preflight import (
+from tools.audit.audit_preflight import (
     CQT_BINS,
     CQT_BPO,
     CQT_FMIN_NOTE,
@@ -125,7 +125,7 @@ def test_spec22_subsection_cell_looping_and_quotas():
         songs_by_genre={"pop_rock": 85, "jazz": 15},
         bimodal_natural_ratio=0.60,
         triad_target_scale=1.0,
-        sustained_inversion_rate=0.02,
+        sustained_inversion_rate=0.085,
         no_chord_rate=0.045,
         macro_structure_rate=0.85,
         slice_inversions=True,

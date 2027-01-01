@@ -231,7 +231,7 @@ def test_spec20_g3_inversion_rate_and_fifth_in_bass_gate():
         songs_by_genre={"pop_rock": 170, "jazz": 30},
         bimodal_natural_ratio=0.60,
         triad_target_scale=1.0,
-        sustained_inversion_rate=0.02,
+        sustained_inversion_rate=0.085,
         no_chord_rate=0.045,
         slice_inversions=True,
         random_tonic=True,

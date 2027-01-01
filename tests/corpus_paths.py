@@ -14,11 +14,14 @@ def corpus_dir(name: str) -> Path:
     target = GEN_DIR / f"target-{name}"
     if target.is_dir():
         return target
-    acr_target = GEN_DIR / "acr-target-500k" / name
-    if acr_target.is_dir():
-        return acr_target
+    for candidate in (
+        GEN_DIR / "acr-target-5k" / name,
+        GEN_DIR / "acr-target-500k" / name,
+    ):
+        if candidate.is_dir():
+            return candidate
     raise FileNotFoundError(
-        f"Neither corpus directory exists: {canonical} or {target} or {acr_target}"
+        f"Neither corpus directory exists: {canonical} or {target} or {GEN_DIR / 'acr-target-5k' / name}"
     )
 
 

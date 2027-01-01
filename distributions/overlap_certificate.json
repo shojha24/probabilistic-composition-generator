@@ -1,0 +1,15 @@
+{
+  "benchmark_songs_checked": 1217,
+  "corpora_ingested": [
+    "iReal Pro",
+    "Weimar Jazz Database",
+    "Chordonomicon"
+  ],
+  "billboard_files_ingested": 0,
+  "isophonics_files_ingested": 0,
+  "jazz_tracks_excluded_for_overlap": 115,
+  "chordonomicon_tracks_excluded_for_overlap": 54732,
+  "chordonomicon_dedup_method": "transposition-invariant 10-gram (min_shared=2)",
+  "overlapping_tracks_remaining": 0,
+  "certified_clean": true
+}
