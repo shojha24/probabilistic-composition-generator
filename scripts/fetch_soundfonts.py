@@ -41,6 +41,11 @@ SOUNDFONT_SOURCES: dict[str, dict[str, str | None]] = {
         "download_url": None,
         "manual_hint": "Download from https://fatboy.site/ and place FatBoy-v0.786.sf2 in ./soundfonts/",
     },
+    "Musyng_Kite.sf2": {
+        "system_path": None,
+        "download_url": None,
+        "manual_hint": "Download Musyng_Kite.sfpack from https://musical-artifacts.com/artifacts/1229, unpack to Musyng_Kite.sf2, and place in ./soundfonts/",
+    },
 }
 
 

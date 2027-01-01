@@ -10,22 +10,23 @@ Assuming distributions have already been calculated:
 sudo apt update
 sudo apt install -y fluidsynth ffmpeg fluid-soundfont-gm musescore-general-soundfont-lossless
 
-# Setup multi-SoundFont ensemble directory (Spec 16/17/21):
-# Populates ./soundfonts with distinct General MIDI SoundFonts (FluidR3_GM.sf2 retired to avoid duplicating MuseScore_General_Full.sf2):
+# Setup multi-SoundFont ensemble directory (Spec 16/17/21/23):
+# NOTE: ./soundfonts/ (~1.4 GB total) is .gitignore'd so it is not pushed to GitHub.
+# Run the automated fetcher/verifier to link MuseScore_General_Full.sf2, download GeneralUser_GS.sf2
+# and TimGM6mb.sf2, and verify SHA-256 + license attributions for all 5 active GM SoundFonts:
 #   1. MuseScore_General_Full.sf2 — S. Christian Collins, Frank Wen, Michael Cowgill et al. (MIT / CC0 / PD)
-#   2. FatBoy-v0.786.sf2 — Chris Wadge & contributors (2018; free for any non-resale use)
-#   3. GeneralUser_GS.sf2 — S. Christian Collins (v2.0.3, 1997-2025; GeneralUser GS License v2.0)
-#   4. TimGM6mb.sf2 — Tim Brechbill (GPL-2.0)
-#   5. Musyng_Kite.sf2 (optional, once unpacked from Musyng_Kite.sfpack) — Musyng Kite contributors (Musical Artifacts)
-mkdir -p soundfonts
-ln -sf /usr/share/sounds/sf2/MuseScore_General_Full.sf2 soundfonts/MuseScore_General_Full.sf2
-curl -L -o soundfonts/GeneralUser_GS.sf2 "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2"
-curl -L -o soundfonts/TimGM6mb.sf2 "https://raw.githubusercontent.com/arbruijn/TimGM6mb/master/TimGM6mb.sf2"
-# FatBoy-v0.786.sf2 (https://fatboy.site/) and Musyng_Kite.sf2 (https://musical-artifacts.com/artifacts/1229) placed in ./soundfonts/
+#   2. GeneralUser_GS.sf2 — S. Christian Collins (v2.0.3, 1997-2025; GeneralUser GS License v2.0)
+#   3. TimGM6mb.sf2 — Tim Brechbill (GPL-2.0)
+#   4. FatBoy-v0.786.sf2 — Chris Wadge & contributors (2018; free for any non-resale use)
+#      -> Manual download: https://fatboy.site/ -> place FatBoy-v0.786.sf2 in ./soundfonts/
+#   5. Musyng_Kite.sf2 — Musyng Kite contributors (Musical Artifacts #1229; free w/ attribution)
+#      -> Manual download: https://musical-artifacts.com/artifacts/1229 -> unpack .sfpack -> place Musyng_Kite.sf2 in ./soundfonts/
+python3 scripts/fetch_soundfonts.py --soundfont-dir ./soundfonts
 
-# Verify tools and discovered SoundFonts:
+# Verify tools and discovered SoundFonts (and check SHA-256 checksums):
 fluidsynth --version
 ffmpeg -version
+python3 scripts/fetch_soundfonts.py --check-only --soundfont-dir ./soundfonts
 python3 -c 'from sound_design import resolve_soundfonts; sfs = resolve_soundfonts(soundfont_dir="soundfonts"); print(f"Found {len(sfs)} soundfonts:", [sf.name for sf in sfs])'
 ```
 
